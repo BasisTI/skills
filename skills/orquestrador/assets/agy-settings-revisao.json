@@ -1,0 +1,29 @@
+{
+  "permissions": {
+    "allow": [
+      "command(glab mr view)",
+      "command(glab mr note)",
+      "command(glab mr update)",
+      "command(git status)",
+      "command(git rev-parse)",
+      "command(git merge-base)",
+      "command(taiga story get)",
+      "command(sonar qg status)"
+    ],
+    "deny": [
+      "command(glab mr merge)",
+      "command(glab mr delete)",
+      "command(glab mr close)",
+      "command(glab mr rebase)",
+      "command(glab api --method DELETE)",
+      "command(glab api -X DELETE)",
+      "command(git push)",
+      "command(orq pend responder)",
+      "command(orq pend resolver)",
+      "command(rm)",
+      "command(sudo)",
+      "command(pkill)",
+      "command(killall)"
+    ]
+  }
+}
