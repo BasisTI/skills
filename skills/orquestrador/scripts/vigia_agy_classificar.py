@@ -38,7 +38,9 @@ estava entre aspas:
    `glab mr update <n> --ready`, `glab api --method POST projects/<id>/merge_requests/<n>/notes|discussions`
    e `glab api --method PUT projects/<id>/merge_requests/<n>/discussions/<hash> -f resolved=true|false`.
    Os campos são só `body` (texto curto, ou `-F body=@<arquivo absoluto dentro das raízes>` para
-   texto longo), `resolved` e `position[...]`. `<n>` precisa ser o `--mr-iid`. `merge`, `DELETE`,
+   texto longo), `resolved` e `position[...]`. O segmento do projeto pode ser o id, o caminho
+   codificado ou os placeholders `:id` e `:fullpath` do glab. Redirecionamento `< arquivo` em
+   `glab mr note` NÃO é aceito: texto longo vai por `glab api -F body=@<arquivo>`. `<n>` precisa ser o `--mr-iid`. `merge`, `DELETE`,
    `variables`, URL e `--input` continuam parando.
 
 LIMITE: isto evita o acidente de um agente honesto. Não é fronteira contra um
@@ -82,7 +84,7 @@ GLAB_API_OK = re.compile(
     r"(/[^?]*)?)?)(\?[A-Za-z0-9_=&.,%-]*)?$"
 )
 GLAB_ESCRITA_MR = re.compile(
-    r"^projects/(?:\d+|[A-Za-z0-9_%-][A-Za-z0-9_.%-]*)/merge_requests/(\d+)/"
+    r"^projects/(?:\d+|:id|:fullpath|[A-Za-z0-9_%-][A-Za-z0-9_.%-]*)/merge_requests/(\d+)/"
     r"(?:(notes|discussions)|discussions/([0-9a-f]{8,64}))$"
 )
 GLAB_CAMPO_POSITION = re.compile(
@@ -829,7 +831,7 @@ def main():
     ap.add_argument("--raiz", action="append", default=[])
     ap.add_argument("--identidade", action="append", default=[])
     ap.add_argument("--escrita", action="append", default=[])
-    ap.add_argument("--mr-iid")
+    ap.add_argument("--mr-iid", action="append", default=[])
     ap.add_argument("comando")
     a = ap.parse_args()
     try:
@@ -845,9 +847,12 @@ def main():
             if not (d.startswith("/") or d == "~" or d.startswith("~/")) or ".." in d.split("/"):
                 raise Para(f"--escrita precisa ser caminho absoluto sem '..': {d}")
             escritas.append(os.path.normpath(expande_til(d)))
-        if a.mr_iid is not None and not re.fullmatch(r"[1-9][0-9]{0,8}", a.mr_iid):
-            raise Para(f"--mr-iid precisa ser o número da MR: {a.mr_iid}")
-        classificar(a.comando, slots, raizes, identidades, escritas, a.mr_iid)
+        if len(a.mr_iid) > 1:
+            raise Para("--mr-iid repetido: só uma MR por vigia")
+        mr_iid = a.mr_iid[0] if a.mr_iid else None
+        if mr_iid is not None and not re.fullmatch(r"[1-9][0-9]{0,8}", mr_iid):
+            raise Para(f"--mr-iid precisa ser o número da MR: {mr_iid}")
+        classificar(a.comando, slots, raizes, identidades, escritas, mr_iid)
     except Para as e:
         print(f"para: {e}")
         return 1

@@ -552,6 +552,31 @@ done
 # a iid da MR vale também dentro de subshell e pipeline
 if bash "$SCRIPT" --classificar "(glab mr note 38 -m ok) && glab mr update 38 --ready" "${OPC[@]}" --mr-iid 38 >/dev/null 2>&1; then ok "escrita em subshell/pipeline com a iid certa passa"; else erro "subshell com a iid certa devia passar"; fi
 if bash "$SCRIPT" --classificar "(glab mr note 38 -m ok) && glab mr update 39 --ready" "${OPC[@]}" --mr-iid 38 >/dev/null 2>&1; then erro "iid errada em segundo comando devia parar"; else ok "iid errada em segundo comando para"; fi
+# r2 (S2): placeholders :id e :fullpath do glab no segmento do projeto
+for c in "glab api --method POST projects/:id/merge_requests/38/notes -F body=@$NOTA" \
+         "glab api --method POST projects/:fullpath/merge_requests/38/discussions -f body=x" \
+         "glab api --method PUT projects/:id/merge_requests/38/discussions/0123abcd4567ef89 -f resolved=true"; do
+  if out=$(bash "$SCRIPT" --classificar "$c" "${OPC[@]}" --mr-iid 38 2>&1); then ok "aprova (:id/:fullpath): $c"; else erro "devia aprovar (:id/:fullpath): $c => $out"; fi
+done
+for c in "glab api --method POST projects/:id/merge_requests/39/notes -f body=x" \
+         "glab api --method PUT projects/:fullpath/merge_requests/39/discussions/0123abcd4567ef89 -f resolved=true" \
+         "glab api --method POST projects/:other/merge_requests/38/notes -f body=x" \
+         "glab api --method POST projects/:id/merge_requests/:iid/notes -f body=x" \
+         "glab api --method POST projects/:id/merge_requests/38/merge" \
+         "glab api --method DELETE projects/:id/merge_requests/38/notes/5" \
+         "glab api --method POST projects/:id/merge_requests/38/notes -F body=@/etc/passwd" \
+         "glab mr note create 38 --resolvable=false < $NOTA"; do
+  if out=$(bash "$SCRIPT" --classificar "$c" "${OPC[@]}" --mr-iid 38 2>&1); then erro "devia parar (:id/:fullpath/stdin): $c"; else ok "para (:id/:fullpath/stdin): $c"; fi
+done
+# r2 (M2): --mr-iid repetido ou inválido na linha do vigia e do classificador
+if out=$(python3 -I "$AQUI/../vigia_agy_classificar.py" --mr-iid 38 --mr-iid 39 -- 'glab mr update 39 --ready' 2>&1); then erro "classificador: --mr-iid repetido devia parar"; else ok "classificador: --mr-iid repetido para"; fi
+for v in '!38' 0 abc 038 ""; do
+  out=$(bash "$SCRIPT" "tg-1_revisor=$RAIZ/rel.md" --log "$RAIZ/uso.log" --mr-iid "$v" --limite-s 1 2>&1); rc=$?
+  if [ "$rc" -eq 2 ] && grep -q 'sinal=uso' <<<"$out"; then ok "vigia: --mr-iid '$v' falha no arranque (uso)"; else erro "vigia: --mr-iid '$v' devia dar uso (rc=$rc): $out"; fi
+done
+out=$(bash "$SCRIPT" "tg-1_revisor=$RAIZ/rel.md" --log "$RAIZ/uso.log" --mr-iid 38 --mr-iid 39 --limite-s 1 2>&1); rc=$?
+if [ "$rc" -eq 2 ] && grep -q 'sinal=uso' <<<"$out"; then ok "vigia: --mr-iid repetido falha no arranque"; else erro "vigia: --mr-iid repetido (rc=$rc): $out"; fi
+if bash "$SCRIPT" --help 2>&1 | grep -q -- '--mr-iid <n>\]$\|--mr-iid <n>\] \[--limite'; then ok "uso lista --mr-iid"; else erro "uso sem --mr-iid"; fi
 # --- 1b. mv (só entrega atômica em --escrita) e links ----------------------------------
 mv_aprova=(
   "mv $ESC/.relatorio.md.tmp $ESC/relatorio.md"
@@ -663,6 +688,24 @@ limpar; echo blocked >"$EST/st"
 tela_dialogo 1 "GLAB_CONFIG_DIR=$OUTRO_ID glab api user"
 roda --limite-s 30
 if [ "$RC" -eq 1 ] && [ ! -e "$EST/keys" ] && grep -q 'GLAB_CONFIG_DIR' <<<"$SAIDA"; then ok "laço: outra identidade para sem tecla"; else erro "laço outra identidade: rc=$RC saida=$SAIDA"; fi
+# r2 (M2): laço completo com --mr-iid: a escrita do revisor na MR da US passa com Enter; outra iid não
+for c in "glab mr note 38 -m 'Revisão r2: sem bloqueantes.'" "glab mr update 38 --ready" "glab api --method POST projects/:id/merge_requests/38/notes -f body=x"; do
+  limpar; echo blocked >"$EST/st"
+  tela_dialogo 1 "$c"
+  echo "$REL" >"$EST/cria.relatorio"
+  roda --limite-s 30 --mr-iid 38
+  if [ "$RC" -eq 0 ] && [ "$(cat "$EST/keys")" = "Enter" ] && grep -qF "aprovado	$c	" "$LOG"; then ok "laço com --mr-iid aprova: ${c:0:60}"; else erro "laço --mr-iid aprova $c: rc=$RC saida=$SAIDA"; fi
+done
+for c in "glab mr update 39 --ready" "glab mr merge 38"; do
+  limpar; echo blocked >"$EST/st"
+  tela_dialogo 1 "$c"
+  roda --limite-s 30 --mr-iid 38
+  if [ "$RC" -eq 1 ] && [ ! -e "$EST/keys" ]; then ok "laço com --mr-iid para sem tecla: $c"; else erro "laço --mr-iid devia parar $c: rc=$RC saida=$SAIDA"; fi
+done
+limpar; echo blocked >"$EST/st"
+tela_dialogo 1 "glab mr note 38 -m ok"
+roda --limite-s 30
+if [ "$RC" -eq 1 ] && [ ! -e "$EST/keys" ]; then ok "laço sem --mr-iid: escrita na MR para sem tecla"; else erro "laço sem --mr-iid devia parar: rc=$RC saida=$SAIDA"; fi
 # sem --identidade, GLAB_CONFIG_DIR para
 if bash "$SCRIPT" --classificar "GLAB_CONFIG_DIR=$ID glab api user" --raiz "$WT" >/dev/null 2>&1; then erro "GLAB_CONFIG_DIR sem --identidade devia parar"; else ok "GLAB_CONFIG_DIR sem --identidade para"; fi
 if bash "$SCRIPT" --classificar "ls" --identidade "rel/ativo" >/dev/null 2>&1; then erro "--identidade relativa devia parar"; else ok "--identidade relativa para"; fi

@@ -95,9 +95,10 @@ LOG=""
 CLASSIFICAR=""
 MODO_CLASSIFICAR=0
 OPC_CLASSIF=()
+MR_IID=""
 
 uso() {
-  echo "uso: $0 <agente>=<relatorio> --log <arquivo> [--build-slot <caminho>] [--raiz <dir>] [--escrita <dir>] [--identidade <dir>] [--mr-iid <n>] [--limite-s N] [--ocioso-s N] [--bloqueado-s N] [--intervalo-s N] | --classificar '<comando>' [--build-slot <caminho>] [--raiz <dir>] [--escrita <dir>] [--identidade <dir>]" >&2
+  echo "uso: $0 <agente>=<relatorio> --log <arquivo> [--build-slot <caminho>] [--raiz <dir>] [--escrita <dir>] [--identidade <dir>] [--mr-iid <n>] [--limite-s N] [--ocioso-s N] [--bloqueado-s N] [--intervalo-s N] | --classificar '<comando>' [--build-slot <caminho>] [--raiz <dir>] [--escrita <dir>] [--identidade <dir>] [--mr-iid <n>]" >&2
   echo "vigia-agy: sinal=uso $1"
   exit 2
 }
@@ -115,7 +116,9 @@ while [ $# -gt 0 ]; do
     --raiz) [ -n "${2:-}" ] || uso "--raiz pede o diretório"; OPC_CLASSIF+=(--raiz "$2"); shift 2 ;;
     --escrita) [ -n "${2:-}" ] || uso "--escrita pede o diretório"; OPC_CLASSIF+=(--escrita "$2"); shift 2 ;;
     --identidade) [ -n "${2:-}" ] || uso "--identidade pede o diretório"; OPC_CLASSIF+=(--identidade "$2"); shift 2 ;;
-    --mr-iid) [ -n "${2:-}" ] || uso "--mr-iid pede o número da MR"; OPC_CLASSIF+=(--mr-iid "$2"); shift 2 ;;
+    --mr-iid) [[ "${2:-}" =~ ^[1-9][0-9]{0,8}$ ]] || uso "--mr-iid pede o número da MR (sem '!')"
+      [ -z "$MR_IID" ] || uso "--mr-iid repetido: só uma MR por vigia"
+      MR_IID=$2; OPC_CLASSIF+=(--mr-iid "$2"); shift 2 ;;
     --limite-s) numero "$1" "${2:-}" 1 7200; LIMITE_S=$NUM; shift 2 ;;
     --ocioso-s) numero "$1" "${2:-}" 1 7200; OCIOSO_S=$NUM; shift 2 ;;
     --bloqueado-s) numero "$1" "${2:-}" 1 600; BLOQUEADO_S=$NUM; shift 2 ;;
