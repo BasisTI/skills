@@ -416,6 +416,167 @@ for c in "${para[@]}"; do
     case "$out" in para:*) ok "para: ${c//$'\n'/ ⏎ }" ;; *) erro "saída inesperada para $c: $out" ;; esac
   fi
 done
+# --- 1a. escrita do revisor na MR da US (orq #121, --mr-iid) -------------------------
+NOTA="$ESC/nota.md"; : >"$NOTA"
+mr_aprova=(
+  "glab mr note 38 -m 'Revisão r1: sem bloqueantes.'"
+  "glab mr note 38 --message 'Revisão r1' --resolvable=false"
+  "glab mr note create 38 -m 'ok' --unique"
+  "glab mr update 38 --ready"
+  "glab mr update 38 -r"
+  "GLAB_CONFIG_DIR=$ID glab mr note 38 -m 'ok'"
+  "glab api --method POST projects/5375/merge_requests/38/notes -f body='Achado curto'"
+  "glab api -X POST projects/5375/merge_requests/38/notes -F body=@$NOTA"
+  "glab api --method POST projects/5375/merge_requests/38/discussions -F body=@$NOTA"
+  "glab api --method POST projects/5375/merge_requests/38/discussions -f body=x -f 'position[position_type]=text' -f 'position[new_path]=src/A.java' -F 'position[new_line]=12' -f 'position[base_sha]=d99cf7d1'"
+  "glab api projects/org%2Fproj/merge_requests/38/notes --method POST -f body=x"
+  "glab api --method PUT projects/5375/merge_requests/38/discussions/0123abcd4567ef89 -f resolved=true"
+  "glab api --method PUT projects/5375/merge_requests/38/discussions/0123abcd4567ef89 -F resolved=false"
+  "glab api 'projects/5375/merge_requests/38/notes?per_page=100'"
+  "glab mr view 38"
+)
+mr_para=(
+  # sem o escopo da MR é tratado em separado; aqui, com --mr-iid 38
+  "glab mr note 39 -m ok"
+  "glab mr note 3 -m ok"
+  "glab mr note 038 -m ok"
+  "glab mr note -m ok"
+  "glab mr note 38"
+  "glab mr note 38 -m"
+  "glab mr note 38 -m ok -m outro"
+  "glab mr note 38 -m '-oi'"
+  "glab mr note 38 -m ''"
+  "glab mr note 38 --reply 0123abcd -m ok"
+  "glab mr note 38 --file src/A.java -m ok"
+  "glab mr note 38 --attach x -m ok"
+  "glab mr note 38 -m 'tem \$(id)'"
+  "glab mr note 38 -m 'tem token x'"
+  "glab mr note 38 -m 'x' -R outro/repo"
+  "glab mr note resolve 38 0123abcd"
+  "glab mr note delete 38 5"
+  "glab mr note draft create 38 -m x"
+  "glab mr note create create 38 -m x"
+  "glab mr update 39 --ready"
+  "glab mr update 38"
+  "glab mr update 38 --draft"
+  "glab mr update 38 --ready --title x"
+  "glab mr update 38 --ready --target-branch main"
+  "glab mr update 38 --ready --description x"
+  "glab mr update --ready"
+  "glab mr merge 38"
+  "glab mr merge 38 --squash"
+  "glab mr close 38"
+  "glab mr approve 38"
+  "GLAB_CONFIG_DIR=$ID glab mr merge 38"
+  "glab api --method POST projects/5375/merge_requests/39/notes -f body=x"
+  "glab api --method POST projects/5375/merge_requests/380/notes -f body=x"
+  "glab api --method POST projects/5375/merge_requests/38/notes"
+  "glab api --method POST projects/5375/merge_requests/38/notes -f body=x -f resolved=true"
+  "glab api --method POST projects/5375/merge_requests/38/notes -f body=x -f body=y"
+  "glab api --method POST projects/5375/merge_requests/38/notes -f body=x -f author=1"
+  "glab api --method POST projects/5375/merge_requests/38/notes -f body=x -f merge_request_diff_head_sha=abc"
+  "glab api --method POST projects/5375/merge_requests/38/notes -f body=@x"
+  "glab api --method POST projects/5375/merge_requests/38/notes -F body=@/etc/passwd"
+  "glab api --method POST projects/5375/merge_requests/38/notes -F body=@nota.md"
+  "glab api --method POST projects/5375/merge_requests/38/notes -F body=@$ESC/../x"
+  "glab api --method POST projects/5375/merge_requests/38/notes -F body=@$ESC/lnkdir/alvo"
+  "glab api --method POST projects/5375/merge_requests/38/notes -F body=@$HOME/.ssh/id_rsa"
+  "glab api --method POST projects/5375/merge_requests/38/notes -F body=:fullpath"
+  "glab api --method POST projects/5375/merge_requests/38/notes -f body=-x"
+  "glab api --method POST projects/5375/merge_requests/38/notes --input $NOTA"
+  "glab api --method POST projects/5375/merge_requests/38/notes --form body=x"
+  "glab api --method POST projects/5375/merge_requests/38/notes -H 'X: y' -f body=x"
+  "glab api --method POST projects/5375/merge_requests/38/notes -f body=x --hostname outro"
+  "glab api --method POST https://outro/api/v4/projects/5375/merge_requests/38/notes -f body=x"
+  "glab api --method POST projects/5375/merge_requests/38/notes?x=1 -f body=x"
+  "glab api --method POST projects/5375/merge_requests/38/discussions/0123abcd4567ef89 -f body=x"
+  "glab api --method POST projects/5375/merge_requests/38/discussions/0123abcd4567ef89/notes -f body=x"
+  "glab api --method POST projects/5375/merge_requests/38/discussions -f body=x -f 'position[bogus]=1'"
+  "glab api --method POST projects/5375/merge_requests/38/discussions -f body=x -f 'position[new_path]=../x'"
+  "glab api --method POST projects/5375/merge_requests/38/discussions -f body=x -f 'position[new_path]=/etc/x'"
+  "glab api --method POST projects/5375/merge_requests/38/approve"
+  "glab api --method POST projects/5375/merge_requests/38/merge"
+  "glab api --method PUT projects/5375/merge_requests/38/merge -f squash=true"
+  "glab api --method PUT projects/5375/merge_requests/38 -f state_event=close"
+  "glab api --method PUT projects/5375/merge_requests/38 -f draft=false"
+  "glab api --method PUT projects/5375/merge_requests/38/discussions/0123abcd4567ef89"
+  "glab api --method PUT projects/5375/merge_requests/38/discussions/0123abcd4567ef89 -f resolved=maybe"
+  "glab api --method PUT projects/5375/merge_requests/38/discussions/0123abcd4567ef89 -f body=x"
+  "glab api --method PUT projects/5375/merge_requests/38/discussions/0123abcd4567ef89 -f resolved=true -f body=x"
+  "glab api --method PUT projects/5375/merge_requests/38/discussions/xyz -f resolved=true"
+  "glab api --method PUT projects/5375/merge_requests/38/discussions/0123 -f resolved=true"
+  "glab api --method PUT projects/5375/merge_requests/38/discussions -f resolved=true"
+  "glab api --method PUT projects/5375/merge_requests/38/notes -f body=x"
+  "glab api --method PUT projects/5375/merge_requests/39/discussions/0123abcd4567ef89 -f resolved=true"
+  "glab api --method DELETE projects/5375/merge_requests/38/notes/5"
+  "glab api --method DELETE projects/5375/merge_requests/38/discussions/0123abcd4567ef89/notes/5"
+  "glab api --method PATCH projects/5375/merge_requests/38/notes -f body=x"
+  "glab api --method post projects/5375/merge_requests/38/notes -f body=x"
+  "glab api projects/5375/merge_requests/38/notes -f body=x"
+  "glab api -f body=x projects/5375/merge_requests/38/notes"
+  "glab api --method POST --method POST projects/5375/merge_requests/38/notes -f body=x"
+  "glab api --method POST projects/5375/merge_requests/38/notes projects/5375/merge_requests/38/notes -f body=x"
+  "glab api --method POST projects/5375/variables -f key=a -f value=b"
+  "glab api --method POST projects/5375/merge_requests/38/variables -f body=x"
+  "glab api --method POST projects/../merge_requests/38/notes -f body=x"
+  "glab api --method POST projects/5375/merge_requests/38/notes -f body=x -f body"
+  "glab api --method POST projects/5375/merge_requests/38/notes -f x"
+  "glab api --method POST projects/5375/merge_requests/38/notes -f body=\$(cat x)"
+  "glab api --method POST projects/5375/merge_requests/38/notes -f body=\`id\`"
+  "glab api --method POST projects/5375/merge_requests/38/notes -f body=x && glab mr merge 38"
+  "glab api --method POST projects/5375/merge_requests/38/notes -f body=x > $ESC/saida"
+  "glab api --method POST projects/5375/merge_requests/38/notes -f body=x; git push"
+  "git push origin TG-1"
+  "glab api --method POST"
+  "glab api -X"
+  "glab api --method"
+  "glab api --method POST projects/5375/merge_requests/38/notes -f"
+)
+for c in "${mr_aprova[@]}"; do
+  if out=$(bash "$SCRIPT" --classificar "$c" "${OPC[@]}" --mr-iid 38 2>&1); then ok "aprova (mr 38): $c"; else erro "devia aprovar (mr 38): $c => $out"; fi
+done
+for c in "${mr_para[@]}"; do
+  if out=$(bash "$SCRIPT" --classificar "$c" "${OPC[@]}" --mr-iid 38 2>&1); then erro "devia parar (mr 38): $c"; else
+    case "$out" in para:*) ok "para (mr 38): $c" ;; *) erro "saída inesperada para $c: $out" ;; esac
+  fi
+done
+# sem --mr-iid, nenhuma escrita passa (o comportamento anterior à orq #121)
+for c in "glab mr note 38 -m ok" "glab mr update 38 --ready" "glab api --method POST projects/5375/merge_requests/38/notes -f body=x" \
+         "glab api --method PUT projects/5375/merge_requests/38/discussions/0123abcd4567ef89 -f resolved=true"; do
+  if out=$(bash "$SCRIPT" --classificar "$c" "${OPC[@]}" 2>&1); then erro "sem --mr-iid devia parar: $c"; else ok "sem --mr-iid para: $c"; fi
+done
+# --mr-iid inválido é erro de uso do classificador
+for v in 0 abc 38x -1 038 "" 1234567890; do
+  if out=$(python3 -I "$AQUI/../vigia_agy_classificar.py" --mr-iid "$v" -- 'glab mr view 38' 2>&1); then erro "--mr-iid '$v' devia ser recusado"; else ok "--mr-iid '$v' recusado"; fi
+done
+# a iid da MR vale também dentro de subshell e pipeline
+if bash "$SCRIPT" --classificar "(glab mr note 38 -m ok) && glab mr update 38 --ready" "${OPC[@]}" --mr-iid 38 >/dev/null 2>&1; then ok "escrita em subshell/pipeline com a iid certa passa"; else erro "subshell com a iid certa devia passar"; fi
+if bash "$SCRIPT" --classificar "(glab mr note 38 -m ok) && glab mr update 39 --ready" "${OPC[@]}" --mr-iid 38 >/dev/null 2>&1; then erro "iid errada em segundo comando devia parar"; else ok "iid errada em segundo comando para"; fi
+# r2 (S2): placeholders :id e :fullpath do glab no segmento do projeto
+for c in "glab api --method POST projects/:id/merge_requests/38/notes -F body=@$NOTA" \
+         "glab api --method POST projects/:fullpath/merge_requests/38/discussions -f body=x" \
+         "glab api --method PUT projects/:id/merge_requests/38/discussions/0123abcd4567ef89 -f resolved=true"; do
+  if out=$(bash "$SCRIPT" --classificar "$c" "${OPC[@]}" --mr-iid 38 2>&1); then ok "aprova (:id/:fullpath): $c"; else erro "devia aprovar (:id/:fullpath): $c => $out"; fi
+done
+for c in "glab api --method POST projects/:id/merge_requests/39/notes -f body=x" \
+         "glab api --method PUT projects/:fullpath/merge_requests/39/discussions/0123abcd4567ef89 -f resolved=true" \
+         "glab api --method POST projects/:other/merge_requests/38/notes -f body=x" \
+         "glab api --method POST projects/:id/merge_requests/:iid/notes -f body=x" \
+         "glab api --method POST projects/:id/merge_requests/38/merge" \
+         "glab api --method DELETE projects/:id/merge_requests/38/notes/5" \
+         "glab api --method POST projects/:id/merge_requests/38/notes -F body=@/etc/passwd" \
+         "glab mr note create 38 --resolvable=false < $NOTA"; do
+  if out=$(bash "$SCRIPT" --classificar "$c" "${OPC[@]}" --mr-iid 38 2>&1); then erro "devia parar (:id/:fullpath/stdin): $c"; else ok "para (:id/:fullpath/stdin): $c"; fi
+done
+# r2 (M2): --mr-iid repetido ou inválido na linha do vigia e do classificador
+if out=$(python3 -I "$AQUI/../vigia_agy_classificar.py" --mr-iid 38 --mr-iid 39 -- 'glab mr update 39 --ready' 2>&1); then erro "classificador: --mr-iid repetido devia parar"; else ok "classificador: --mr-iid repetido para"; fi
+for v in '!38' 0 abc 038 ""; do
+  out=$(bash "$SCRIPT" "tg-1_revisor=$RAIZ/rel.md" --log "$RAIZ/uso.log" --mr-iid "$v" --limite-s 1 2>&1); rc=$?
+  if [ "$rc" -eq 2 ] && grep -q 'sinal=uso' <<<"$out"; then ok "vigia: --mr-iid '$v' falha no arranque (uso)"; else erro "vigia: --mr-iid '$v' devia dar uso (rc=$rc): $out"; fi
+done
+out=$(bash "$SCRIPT" "tg-1_revisor=$RAIZ/rel.md" --log "$RAIZ/uso.log" --mr-iid 38 --mr-iid 39 --limite-s 1 2>&1); rc=$?
+if [ "$rc" -eq 2 ] && grep -q 'sinal=uso' <<<"$out"; then ok "vigia: --mr-iid repetido falha no arranque"; else erro "vigia: --mr-iid repetido (rc=$rc): $out"; fi
+if bash "$SCRIPT" --help 2>&1 | grep -q -- '--mr-iid <n>\]$\|--mr-iid <n>\] \[--limite'; then ok "uso lista --mr-iid"; else erro "uso sem --mr-iid"; fi
 # --- 1b. mv (só entrega atômica em --escrita) e links ----------------------------------
 mv_aprova=(
   "mv $ESC/.relatorio.md.tmp $ESC/relatorio.md"
@@ -527,6 +688,24 @@ limpar; echo blocked >"$EST/st"
 tela_dialogo 1 "GLAB_CONFIG_DIR=$OUTRO_ID glab api user"
 roda --limite-s 30
 if [ "$RC" -eq 1 ] && [ ! -e "$EST/keys" ] && grep -q 'GLAB_CONFIG_DIR' <<<"$SAIDA"; then ok "laço: outra identidade para sem tecla"; else erro "laço outra identidade: rc=$RC saida=$SAIDA"; fi
+# r2 (M2): laço completo com --mr-iid: a escrita do revisor na MR da US passa com Enter; outra iid não
+for c in "glab mr note 38 -m 'Revisão r2: sem bloqueantes.'" "glab mr update 38 --ready" "glab api --method POST projects/:id/merge_requests/38/notes -f body=x"; do
+  limpar; echo blocked >"$EST/st"
+  tela_dialogo 1 "$c"
+  echo "$REL" >"$EST/cria.relatorio"
+  roda --limite-s 30 --mr-iid 38
+  if [ "$RC" -eq 0 ] && [ "$(cat "$EST/keys")" = "Enter" ] && grep -qF "aprovado	$c	" "$LOG"; then ok "laço com --mr-iid aprova: ${c:0:60}"; else erro "laço --mr-iid aprova $c: rc=$RC saida=$SAIDA"; fi
+done
+for c in "glab mr update 39 --ready" "glab mr merge 38"; do
+  limpar; echo blocked >"$EST/st"
+  tela_dialogo 1 "$c"
+  roda --limite-s 30 --mr-iid 38
+  if [ "$RC" -eq 1 ] && [ ! -e "$EST/keys" ]; then ok "laço com --mr-iid para sem tecla: $c"; else erro "laço --mr-iid devia parar $c: rc=$RC saida=$SAIDA"; fi
+done
+limpar; echo blocked >"$EST/st"
+tela_dialogo 1 "glab mr note 38 -m ok"
+roda --limite-s 30
+if [ "$RC" -eq 1 ] && [ ! -e "$EST/keys" ]; then ok "laço sem --mr-iid: escrita na MR para sem tecla"; else erro "laço sem --mr-iid devia parar: rc=$RC saida=$SAIDA"; fi
 # sem --identidade, GLAB_CONFIG_DIR para
 if bash "$SCRIPT" --classificar "GLAB_CONFIG_DIR=$ID glab api user" --raiz "$WT" >/dev/null 2>&1; then erro "GLAB_CONFIG_DIR sem --identidade devia parar"; else ok "GLAB_CONFIG_DIR sem --identidade para"; fi
 if bash "$SCRIPT" --classificar "ls" --identidade "rel/ativo" >/dev/null 2>&1; then erro "--identidade relativa devia parar"; else ok "--identidade relativa para"; fi

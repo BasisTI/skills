@@ -37,11 +37,15 @@
 #                [--identidade <dir>] (repetível) diretório de identidade do glab que o
 #                                    papel usa: só `GLAB_CONFIG_DIR=<dir>` passa na frente
 #                                    de comando (nenhuma outra variável)
+#                [--mr-iid <n>]      número da MR da US: com ele passam as escritas do revisor
+#                                    nela (`glab mr note <n> -m`, `glab mr update <n> --ready`,
+#                                    `glab api --method POST|PUT …/merge_requests/<n>/notes|discussions`).
+#                                    Sem ele toda escrita no glab para. Só o revisor da MR recebe.
 #                [--limite-s N]      (padrão 6600, máx. 7200)
 #                [--ocioso-s N]      (padrão 600, máx. 7200) idle/done sem relatório
 #                [--bloqueado-s N]   (padrão 20, máx. 600) blocked sem diálogo reconhecido
 #                [--intervalo-s N]   (padrão 3, 1 a 60) pausa entre leituras do pane
-#   vigia-agy.sh --classificar '<comando>' [--build-slot <caminho>] [--raiz <dir>] [--escrita <dir>] [--identidade <dir>]
+#   vigia-agy.sh --classificar '<comando>' [--build-slot <caminho>] [--raiz <dir>] [--escrita <dir>] [--identidade <dir>] [--mr-iid <n>]
 #                só classifica (sem Herdr): imprime `aprova` ou `para: <motivo>`
 #                e sai 0 (aprova) ou 1 (para).
 #
@@ -91,9 +95,10 @@ LOG=""
 CLASSIFICAR=""
 MODO_CLASSIFICAR=0
 OPC_CLASSIF=()
+MR_IID=""
 
 uso() {
-  echo "uso: $0 <agente>=<relatorio> --log <arquivo> [--build-slot <caminho>] [--raiz <dir>] [--escrita <dir>] [--identidade <dir>] [--limite-s N] [--ocioso-s N] [--bloqueado-s N] [--intervalo-s N] | --classificar '<comando>' [--build-slot <caminho>] [--raiz <dir>] [--escrita <dir>] [--identidade <dir>]" >&2
+  echo "uso: $0 <agente>=<relatorio> --log <arquivo> [--build-slot <caminho>] [--raiz <dir>] [--escrita <dir>] [--identidade <dir>] [--mr-iid <n>] [--limite-s N] [--ocioso-s N] [--bloqueado-s N] [--intervalo-s N] | --classificar '<comando>' [--build-slot <caminho>] [--raiz <dir>] [--escrita <dir>] [--identidade <dir>] [--mr-iid <n>]" >&2
   echo "vigia-agy: sinal=uso $1"
   exit 2
 }
@@ -111,6 +116,9 @@ while [ $# -gt 0 ]; do
     --raiz) [ -n "${2:-}" ] || uso "--raiz pede o diretório"; OPC_CLASSIF+=(--raiz "$2"); shift 2 ;;
     --escrita) [ -n "${2:-}" ] || uso "--escrita pede o diretório"; OPC_CLASSIF+=(--escrita "$2"); shift 2 ;;
     --identidade) [ -n "${2:-}" ] || uso "--identidade pede o diretório"; OPC_CLASSIF+=(--identidade "$2"); shift 2 ;;
+    --mr-iid) [[ "${2:-}" =~ ^[1-9][0-9]{0,8}$ ]] || uso "--mr-iid pede o número da MR (sem '!')"
+      [ -z "$MR_IID" ] || uso "--mr-iid repetido: só uma MR por vigia"
+      MR_IID=$2; OPC_CLASSIF+=(--mr-iid "$2"); shift 2 ;;
     --limite-s) numero "$1" "${2:-}" 1 7200; LIMITE_S=$NUM; shift 2 ;;
     --ocioso-s) numero "$1" "${2:-}" 1 7200; OCIOSO_S=$NUM; shift 2 ;;
     --bloqueado-s) numero "$1" "${2:-}" 1 600; BLOQUEADO_S=$NUM; shift 2 ;;

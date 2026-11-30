@@ -33,13 +33,23 @@ estava entre aspas:
 8. Subshell `( … )`: só quando cada comando de dentro passaria sozinho (regra
    recursiva), sem palavra antes ou depois do grupo.
 
+9. Escrita do revisor na MR da US (só com `--mr-iid <n>`; sem a flag tudo isto para):
+   `glab mr note [create] <n> -m <texto curto> [--resolvable=true|false] [--unique]`,
+   `glab mr update <n> --ready`, `glab api --method POST projects/<id>/merge_requests/<n>/notes|discussions`
+   e `glab api --method PUT projects/<id>/merge_requests/<n>/discussions/<hash> -f resolved=true|false`.
+   Os campos são só `body` (texto curto, ou `-F body=@<arquivo absoluto dentro das raízes>` para
+   texto longo), `resolved` e `position[...]`. O segmento do projeto pode ser o id, o caminho
+   codificado ou os placeholders `:id` e `:fullpath` do glab. Redirecionamento `< arquivo` em
+   `glab mr note` NÃO é aceito: texto longo vai por `glab api -F body=@<arquivo>`. `<n>` precisa ser o `--mr-iid`. `merge`, `DELETE`,
+   `variables`, URL e `--input` continuam parando.
+
 LIMITE: isto evita o acidente de um agente honesto. Não é fronteira contra um
 agente hostil: o agy lê qualquer arquivo sem pedir aprovação, e o build e o
 `node` executam código que o agente escreve sem aprovação (accept-edits e auto).
 A conferência de caminho resolve links na hora da classificação; o arquivo pode
 mudar entre a classificação e o Enter (não há trava).
 
-Uso: vigia_agy_classificar.py [--build-slot P]... [--raiz D]... [--escrita D]... [--identidade D]... -- '<comando>'
+Uso: vigia_agy_classificar.py [--build-slot P]... [--raiz D]... [--escrita D]... [--identidade D]... [--mr-iid N] -- '<comando>'
 Imprime `aprova` (saída 0) ou `para: <motivo>` (saída 1).
 """
 
@@ -73,6 +83,16 @@ GLAB_API_OK = re.compile(
     r"^(user|projects/[^/?]+(/(merge_requests|pipelines|jobs|issues|repository/(commits|compare|tree|branches|files))"
     r"(/[^?]*)?)?)(\?[A-Za-z0-9_=&.,%-]*)?$"
 )
+GLAB_ESCRITA_MR = re.compile(
+    r"^projects/(?:\d+|:id|:fullpath|[A-Za-z0-9_%-][A-Za-z0-9_.%-]*)/merge_requests/(\d+)/"
+    r"(?:(notes|discussions)|discussions/([0-9a-f]{8,64}))$"
+)
+GLAB_CAMPO_POSITION = re.compile(
+    r"^position\[(base_sha|start_sha|head_sha|position_type|new_path|old_path|new_line|old_line)\]$"
+)
+GLAB_VALOR_CAMPO = re.compile(r"^[A-Za-z0-9_.][A-Za-z0-9_./-]{0,199}$")
+MAX_TEXTO_NOTA = 500
+CONTEXTO = {"mr_iid": None}
 
 
 class Para(Exception):
@@ -449,16 +469,126 @@ def v_javap(args, raizes):
     confere_args(args, raizes)
 
 
+def exige_mr_iid(o_que):
+    if not CONTEXTO["mr_iid"]:
+        raise Para(f"{o_que}: escrita na MR só com --mr-iid")
+    return CONTEXTO["mr_iid"]
+
+
+def confere_iid(valor, o_que):
+    mr = exige_mr_iid(o_que)
+    if valor != mr:
+        raise Para(f"{o_que}: <iid> {valor} fora da MR da US ({mr})")
+
+
+def texto_curto(v, o_que):
+    if not v or v.startswith("-") or len(v) > MAX_TEXTO_NOTA:
+        raise Para(f"{o_que}: texto vazio, começando com '-' ou com mais de {MAX_TEXTO_NOTA} caracteres "
+                   "(texto longo: grave um arquivo e use glab api -F body=@<arquivo>)")
+
+
+def v_glab_mr_note(args):
+    rest = args[1:] if args[:1] == ["create"] else args
+    if not rest or not rest[0].isdigit():
+        raise Para("glab mr note só com o <iid> numérico logo depois de 'note'")
+    confere_iid(rest[0], "glab mr note")
+    msg = None
+    i = 1
+    while i < len(rest):
+        a = rest[i]
+        if a in ("-m", "--message") and msg is None and i + 1 < len(rest):
+            msg = rest[i + 1]
+            i += 2
+        elif a.startswith("--message=") and msg is None:
+            msg = a.split("=", 1)[1]
+            i += 1
+        elif a in ("--resolvable=true", "--resolvable=false", "--unique"):
+            i += 1
+        else:
+            raise Para(f"glab mr note com {a}: só -m/--message, --resolvable=true|false e --unique")
+    if msg is None:
+        raise Para("glab mr note sem -m: o texto vem na linha, curto")
+    texto_curto(msg, "glab mr note")
+
+
+def v_glab_api_escrita(args, raizes):
+    metodo, caminho, campos = None, None, []
+    i = 1
+    while i < len(args):
+        a = args[i]
+        if a in ("--method", "-X") and metodo is None and i + 1 < len(args):
+            metodo = args[i + 1]
+            i += 2
+        elif a in ("-f", "--raw-field", "-F", "--field") and i + 1 < len(args):
+            campos.append((a in ("-F", "--field"), args[i + 1]))
+            i += 2
+        elif not a.startswith("-") and caminho is None:
+            caminho = a
+            i += 1
+        else:
+            raise Para(f"glab api de escrita com {a}: só --method, -f/-F e o caminho")
+    if metodo not in ("POST", "PUT") or caminho is None:
+        raise Para("glab api de escrita: --method POST|PUT e o caminho são obrigatórios")
+    m = GLAB_ESCRITA_MR.match(caminho)
+    if not m:
+        raise Para(f"glab api {metodo} fora de merge_requests/<iid>/notes|discussions[/<hash>]: {caminho}")
+    confere_iid(m.group(1), f"glab api {metodo}")
+    if metodo == "POST" and not m.group(2):
+        raise Para("glab api POST em discussions/<hash>: só PUT (resolver); resposta não está na lista")
+    if metodo == "PUT" and not m.group(3):
+        raise Para("glab api PUT só em discussions/<hash>")
+    vistos = set()
+    for tipado, kv in campos:
+        if "=" not in kv:
+            raise Para(f"campo sem chave=valor: {kv}")
+        k, v = kv.split("=", 1)
+        if k in vistos:
+            raise Para(f"campo repetido: {k}")
+        vistos.add(k)
+        if k == "resolved":
+            if metodo != "PUT":
+                raise Para("resolved só no PUT de discussions/<hash>")
+            if v not in ("true", "false"):
+                raise Para("resolved só true ou false")
+        elif metodo == "PUT":
+            raise Para(f"PUT só com resolved, não {k}")
+        elif k == "body":
+            if tipado and v.startswith("@"):
+                caminho_absoluto_na_raiz(v[1:], raizes, "body=@arquivo")
+            else:
+                if v.startswith("@") or v.startswith(":"):
+                    raise Para("body começando com @ ou : só por -F body=@<arquivo>")
+                texto_curto(v, "body")
+        elif GLAB_CAMPO_POSITION.match(k):
+            if not GLAB_VALOR_CAMPO.match(v) or ".." in v.split("/"):
+                raise Para(f"valor de {k} fora de [A-Za-z0-9_./-]")
+        else:
+            raise Para(f"campo fora de body/resolved/position[...]: {k}")
+    if metodo == "PUT" and "resolved" not in vistos:
+        raise Para("PUT sem resolved")
+    if metodo == "POST" and "body" not in vistos:
+        raise Para("POST sem body")
+
+
 def v_glab(args, raizes):
-    if len(args) in (2, 3) and args[0] == "api":
+    if len(args) in (2, 3) and args[0] == "api" and not args[1].startswith("-"):
         if len(args) == 3 and args[2] != "--paginate":
             raise Para("glab api só GET: glab api <caminho> [--paginate]")
         if not GLAB_API_OK.match(args[1]):
             raise Para(f"glab api fora dos caminhos de leitura da MR, pipeline e repositório: {args[1]}")
         return
+    if args[:1] == ["api"]:
+        v_glab_api_escrita(args, raizes)
+        return
     if len(args) >= 3 and args[:2] == ["mr", "view"] and args[2].isdigit() and args[3:] in ([], ["-F", "json"]):
         return
-    raise Para("glab fora de 'api <caminho>' e 'mr view <n>'")
+    if args[:2] == ["mr", "note"]:
+        v_glab_mr_note(args[2:])
+        return
+    if args[:2] == ["mr", "update"] and len(args) == 4 and args[2].isdigit() and args[3] in ("--ready", "-r"):
+        confere_iid(args[2], "glab mr update")
+        return
+    raise Para("glab fora de 'api <caminho>', 'mr view <n>', 'mr note <iid> -m', 'mr update <iid> --ready' e das escritas na MR da US")
 
 
 def v_sonar(args, raizes):
@@ -672,7 +802,8 @@ def valida_toks(toks, slots, raizes, identidades, escritas, prof=0):
         v(seg[1:], raizes)
 
 
-def classificar(cmd, slots, raizes, identidades=(), escritas=()):
+def classificar(cmd, slots, raizes, identidades=(), escritas=(), mr_iid=None):
+    CONTEXTO["mr_iid"] = mr_iid
     if not cmd.strip():
         raise Para("comando vazio")
     if "\n" in cmd or "\r" in cmd or "\x1b" in cmd:
@@ -700,6 +831,7 @@ def main():
     ap.add_argument("--raiz", action="append", default=[])
     ap.add_argument("--identidade", action="append", default=[])
     ap.add_argument("--escrita", action="append", default=[])
+    ap.add_argument("--mr-iid", action="append", default=[])
     ap.add_argument("comando")
     a = ap.parse_args()
     try:
@@ -715,7 +847,12 @@ def main():
             if not (d.startswith("/") or d == "~" or d.startswith("~/")) or ".." in d.split("/"):
                 raise Para(f"--escrita precisa ser caminho absoluto sem '..': {d}")
             escritas.append(os.path.normpath(expande_til(d)))
-        classificar(a.comando, slots, raizes, identidades, escritas)
+        if len(a.mr_iid) > 1:
+            raise Para("--mr-iid repetido: só uma MR por vigia")
+        mr_iid = a.mr_iid[0] if a.mr_iid else None
+        if mr_iid is not None and not re.fullmatch(r"[1-9][0-9]{0,8}", mr_iid):
+            raise Para(f"--mr-iid precisa ser o número da MR: {mr_iid}")
+        classificar(a.comando, slots, raizes, identidades, escritas, mr_iid)
     except Para as e:
         print(f"para: {e}")
         return 1
