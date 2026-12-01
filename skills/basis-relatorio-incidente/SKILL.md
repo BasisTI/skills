@@ -19,7 +19,7 @@ ao usuário o que dá para derivar dos dados.
 Depois confira o que falta. Em geral o usuário tem os dados técnicos e **não** tem:
 
 - horários das ações humanas (início da análise, momento da correção);
-- responsáveis e prazos das pendências;
+- responsável e prazo de cada pendência — sem eles não há como abrir a issue;
 - confirmação de que a correção foi testada.
 
 Não invente nenhum desses. Marque com `<preencher>` e diga ao usuário, no fim, o que
@@ -113,7 +113,12 @@ do sinal que causava o problema — ambos comprovam.
 **Ações preventivas** — o que reduz a classe do problema, não só esta ocorrência. Separado de
 "Ações tomadas" para ser auditável em separado: correção tem evidência, prevenção tem prazo.
 
-**Pendências** — tabela com responsável e prazo. Sem responsável não é pendência, é intenção.
+**Pendências** — cada pendência é uma issue aberta no rastreador da equipe, vinculada à
+ocorrência da nota, com responsável, prazo e o detalhe do que fazer. A tabela é o índice:
+o resumo da ação, o link da issue, o prazo e o status. Responsável e detalhe ficam só na
+issue, que é onde são acompanhados e mudam; repeti-los na nota cria duas versões que
+divergem. Sem issue não é pendência, é intenção. Enquanto a issue não existir, a célula
+fica `<preencher>` e isso entra no aviso final ao usuário.
 
 **Lições aprendidas** — o que vale para além deste incidente, incluindo o que funcionou. Onde
 o ganho veio de ajuste de configuração em vez de nova ferramenta, diga — é o cenário de melhor

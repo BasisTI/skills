@@ -185,12 +185,10 @@ h3. Ações preventivas
 
 h3. Pendências
 
-||#||Ação||Responsável||Prazo||Status||
-|1|Manter o remetente em observação, acompanhando o Rspamd History para confirmar que as mensagens de {{REDACTED@REDACTED}} continuam rejeitadas e que nenhum novo alerta {{mail_queue_status}} é disparado|<preencher>|<preencher>|Em observação|
-|2|Confirmar com o cliente se os e-mails *legítimos* do REDACTED vêm de endereço ou subdomínio distinto do da mala-direta|<preencher>|<preencher>|Pendente|
-|3|Auditar as demais entradas de whitelist de todos os domínios em busca de curingas amplos e duplicidades|<preencher>|<preencher>|Pendente|
-
-Sobre a pendência 2: caso todos os e-mails legítimos cheguem por {{REDACTED}}, o bloqueio deve permanecer restrito ao endereço {{REDACTED@REDACTED}} — e não ao domínio inteiro — para não derrubar comunicações necessárias. Foi justamente essa preocupação que originou a whitelist ampla removida neste incidente, e é o ponto que precisa ser resolvido para que a correção não seja revertida no futuro pelo mesmo motivo.
+||#||Ação||Issue||Prazo||Status||
+|1|Manter o remetente {{REDACTED@REDACTED}} em observação no Rspamd History|<preencher>|<preencher>|Em observação|
+|2|Confirmar com o cliente a origem dos e-mails legítimos do REDACTED|<preencher>|<preencher>|Pendente|
+|3|Auditar curingas amplos e duplicidades nas whitelists de todos os domínios|<preencher>|<preencher>|Pendente|
 
 h3. Lições aprendidas
 

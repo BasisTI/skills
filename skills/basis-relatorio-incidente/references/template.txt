@@ -125,11 +125,13 @@ prevenção tem prazo.
 
 h3. Pendências
 
-(obrigatório) Toda pendência com responsável e prazo. Sem responsável, não é pendência — é
-intenção.
+(obrigatório) Toda pendência é uma issue aberta no rastreador, vinculada a esta ocorrência,
+com responsável, prazo e o detalhe da ação. A tabela traz só o resumo da ação (o mesmo
+resumo da issue), o link da issue, o prazo e o status; responsável e detalhe ficam na
+issue. Sem issue, não é pendência — é intenção.
 
-||#||Ação||Responsável||Prazo||Status||
-|1| | | | |
+||#||Ação||Issue||Prazo||Status||
+|1|<resumo da ação>|[<CHAVE-123>|<url da issue>]|<DD/MM/AAAA>|<status da issue>|
 
 h3. Lições aprendidas
 
