@@ -31,6 +31,7 @@ Template padrão pra um app Basis com Maven multi-módulo, Spring Boot 4.2, Modu
         <java.version>25</java.version>
         <spring-modulith.version>2.2.0</spring-modulith.version>
         <spring-cloud.version>2026.0.0</spring-cloud.version>
+        <node.version>v24.14.0</node.version>   <!-- opcional, se usar frontend-maven-plugin -->
     </properties>
 
     <dependencyManagement>
