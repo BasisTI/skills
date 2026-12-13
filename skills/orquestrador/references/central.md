@@ -32,6 +32,9 @@ Com a Central, o `missao.md` guarda só o diário livre: decisões com origem, e
 | Planejador aberto | `orq us status <ref> plan --pane <p> --papel planejamento --rodada 1 --modelo <id> [--esforco <nível>]` |
 | Executor despachado ou correção r≥2 | `orq us status <ref> exec --pane <p> --papel implementacao --rodada <n> --modelo <id> [--esforco <nível>]` |
 | Revisor despachado | `orq us status <ref> rev --pane <p> --papel revisao --rodada <n> --modelo <id> [--esforco <nível>]` |
+| Retorno ou aprovação da rodada de revisão (US #87) | `orq us revisao <ref> --rodada <n> --resultado aprovada\|devolvida\|bloqueada\|falhou --modelo <id> [--esforco <nível>] [--sha <sha>] [--achados bloqueante=B,serio=S,menor=M\|0] [--causa-retorno codigo\|ci\|rebase\|evidencia_insuficiente\|escopo\|spec\|outro]` (ou no retorno em `orq us status <ref> exec\|done --rodada <n> --achados … [--causa-retorno …] [--sha …]`) |
+| Marco de telemetria de tempos/causas (US #87) | `orq us evento <ref> elegivel\|despacho\|relatorio_disponivel\|revisao_inicio\|revisao_fim\|bloqueio\|resposta\|retomada --chave <chave> [--origem <rfc3339>] [--rodada <n>] [--referencia <id>] [--causa <causa>] [--observacao <texto>]` |
+| Consulta de achados, rodadas até aprovação e tempos por ciclo | `orq metricas [--projeto <slug>] [--de YYYY-MM-DD] [--ate YYYY-MM-DD] [--modelo <id>] [--familia <chave>]` |
 | Worktree e panes criados (e a cada pane novo) | `orq recursos gravar <ref> --repo … --worktree … --branch … --pane <nome>` ([recursos](despacho.md#recursos-da-us-temporários-e-docker)) |
 | US em `wait` por algo externo (carga a corrigir, arquivo de terceiro, decisão de outra equipe) | `orq us espera <ref> "<motivo>"` ([quando](#motivo-da-espera)) |
 | MR aberta | `orq mr add <ref> <url>` |
@@ -46,6 +49,15 @@ Com a Central, o `missao.md` guarda só o diário livre: decisões com origem, e
 | Onda concluída ([regra](#encerrar-a-onda)) | `orq onda encerrar <id>`, se o daemon não encerrou |
 
 `--modelo` é o id inteiro do modelo do pane (ex. `claude-fable-5-2`, `gpt-6.1-sol`) e `--esforco` o nível (ex. `medium`). Passe os dois em todo `orq us status` que abre ou troca pane, também na troca de modelo dentro da rodada, como a [troca por limite](configuracao.md#troca-por-limite) (o diário guarda `modelo_antes`). Sem a flag, o orq mantém o gravado. Exige o `orq` com a orq #81.
+
+### Revisão, achados e telemetria (orq #87)
+
+A cada rodada de revisão fechada, registre o resultado com `orq us revisao` (ou via `--achados`/`--causa-retorno`/`--sha` em `orq us status <ref> exec|done`):
+
+- **Zero achados vs informação ausente:** numa aprovação sem achados, passe `--achados 0` explicitamente (grava `0/0/0`). Omitir `--achados` grava informação ausente (`null`); nunca invente zero quando não conferiu.
+- **Causa do retorno separada:** informe `--causa-retorno` (`codigo`, `ci`, `rebase`, `evidencia_insuficiente`, `escopo`, `spec`, `outro`) separadamente dos achados (por exemplo, retorno por `ci` ou `rebase` com `--achados 0`). Revisão `aprovada` não aceita `--causa-retorno`.
+- **Idempotência e reabertura:** reenviar a mesma `(US, ciclo, rodada)` com os mesmos dados não duplica contagem; alterar algum campo corrige a rodada e registra `anterior` no diário. Reabrir de `done` com `--forcar` abre um novo `ciclo` e conserva o histórico anterior.
+- **Marcos de tempo idempotentes:** use `orq us evento` com `--chave` determinística (ex. `c1-r1-rev-ini`, `bloq-P1`) e `--origem` no horário real do fato (sem inventar quando desconhecido). Para pendências simultâneas, passe `--referencia <TG-ref#Pn>` em `bloqueio`, `resposta` e `retomada`. **Resolver uma pendência não demonstra retomada:** só grave `retomada` quando o worker voltar efetivamente a trabalhar. Os tempos por ciclo em `orq metricas` usam união de intervalos.
 
 ### Motivo da espera
 
