@@ -793,5 +793,107 @@ rodar "opencode-go/glm-5-astra (família cruzada) é rejeitado" 4 \
   "d['status'] == 'par_invalido' and d['motivo'] == 'executor_modelo_desconhecido:opencode-go/glm-5-astra'" \
   --config "$FIX14" --papel revisao --executor-modelo opencode-go/glm-5-astra
 
+# 35. Regressões r1 (orq #141): ida e volta em duas etapas (observado real, divergente, ausente), identificação, base alterada e escopo incoerente
+CONTRATO_DUAS_ETAPAS="$TMP/contrato-duas-etapas.json"
+rodar "r2 etapa 1: gera contrato sem --modelo-efetivo-pane (observado ainda não conferido)" 0 \
+  "d['status'] == 'selecionado' and d['observado'] == {'conferido': False, 'modelo': None, 'familia': None, 'divergencia': False, 'motivo': None}" \
+  --config "$FIX14" --papel revisao --executor-familia gemini \
+  --onda 434 --projeto exemplo --us 141 --rodada 1 --sha eeeae0ce2d259406ca6ce3d8b59ddf4c42ebe6bc \
+  --saida "$CONTRATO_DUAS_ETAPAS"
+
+rodar "r2 etapa 2 (Sério): --validar-contrato com --modelo-efetivo-pane registra modelo real e família no sucesso" 0 \
+  "d['status'] == 'contrato_valido' and d['base'] == 'main' and d['observado'] == {'conferido': True, 'modelo': 'gpt-6.3-astra', 'familia': 'gpt', 'divergencia': False, 'motivo': None}" \
+  --validar-contrato "$CONTRATO_DUAS_ETAPAS" --config "$FIX14" \
+  --sha eeeae0ce2d259406ca6ce3d8b59ddf4c42ebe6bc --modelo-efetivo-pane gpt-6.3-astra
+
+rodar "r2 etapa 2 sem --modelo-efetivo-pane preserva observado anterior (não conferido)" 0 \
+  "d['status'] == 'contrato_valido' and d['observado'] == {'conferido': False, 'modelo': None, 'familia': None, 'divergencia': False, 'motivo': None}" \
+  --validar-contrato "$CONTRATO_DUAS_ETAPAS" --config "$FIX14" \
+  --sha eeeae0ce2d259406ca6ce3d8b59ddf4c42ebe6bc
+
+rodar "r2 etapa 2 com modelo divergente no pane barra com pane_divergente (rc 5)" 5 \
+  "d['status'] == 'pane_divergente' and d['observado'] == {'conferido': True, 'modelo': 'gpt-6-sol', 'familia': 'gpt', 'divergencia': True, 'motivo': 'modelo_pane_divergente'}" \
+  --validar-contrato "$CONTRATO_DUAS_ETAPAS" --config "$FIX14" \
+  --sha eeeae0ce2d259406ca6ce3d8b59ddf4c42ebe6bc --modelo-efetivo-pane gpt-6-sol
+
+rodar "r2 etapa 2 com modelo da mesma família do executor no pane barra (rc 5)" 5 \
+  "d['status'] == 'pane_divergente' and d['observado'] == {'conferido': True, 'modelo': 'gemini-4-neon-high', 'familia': 'gemini', 'divergencia': True, 'motivo': 'modelo_pane_mesma_familia_executor'}" \
+  --validar-contrato "$CONTRATO_DUAS_ETAPAS" --config "$FIX14" \
+  --sha eeeae0ce2d259406ca6ce3d8b59ddf4c42ebe6bc --modelo-efetivo-pane gemini-4-neon-high
+
+rodar "r2 etapa 2 com modelo ausente/vazio no pane barra com modelo_pane_desconhecido (rc 5)" 5 \
+  "d['status'] == 'pane_divergente' and d['observado'] == {'conferido': True, 'modelo': None, 'familia': None, 'divergencia': True, 'motivo': 'modelo_pane_desconhecido'}" \
+  --validar-contrato "$CONTRATO_DUAS_ETAPAS" --config "$FIX14" \
+  --sha eeeae0ce2d259406ca6ce3d8b59ddf4c42ebe6bc --modelo-efetivo-pane ""
+
+# Menor 1: contrato sem identificação do despacho é recusado na validação; SHA opcional continua válido
+CONTRATO_SEM_ID="$TMP/contrato-sem-id.json"
+rodar "r2 consulta simples sem identificação do despacho continua permitida na emissão" 0 \
+  "d['status'] == 'selecionado' and d['onda'] is None and d['projeto'] is None and d['us'] is None and d['rodada'] is None and d['base'] is None" \
+  --config "$FIX14" --papel revisao --executor-familia gemini --saida "$CONTRATO_SEM_ID"
+
+rodar "r2 (Menor 1): --validar-contrato recusa contrato sem identificação do despacho" 2 \
+  "d['status'] == 'contrato_invalido' and d['motivo'] == 'identificacao_despacho_invalida' and set(d['campos_invalidos']) == {'onda', 'projeto', 'us', 'base', 'rodada'}" \
+  --validar-contrato "$CONTRATO_SEM_ID"
+
+CONTRATO_SEM_SHA="$TMP/contrato-sem-sha.json"
+rodar "r2 contrato com identificação completa e sem SHA passa em --validar-contrato" 0 \
+  "d['status'] == 'selecionado' and d['sha'] is None" \
+  --config "$FIX14" --papel implementacao --onda 434 --projeto exemplo --us TG-141 --rodada 1 \
+  --saida "$CONTRATO_SEM_SHA"
+
+rodar "r2 --validar-contrato aceita contrato completo com SHA ausente (opcional)" 0 \
+  "d['status'] == 'contrato_valido' and d['sha'] is None and d['base'] == 'main'" \
+  --validar-contrato "$CONTRATO_SEM_SHA" --config "$FIX14"
+
+# Menor 2: troca da base inferida na configuração local é detectada; --base explícita é respeitada
+cat >"$TMP/local-base-develop.toml" <<'TOML'
+[projetos.exemplo]
+branch_base = "develop"
+TOML
+
+rodar "r2 (Menor 2): troca de branch_base inferida no local-config retorna base_alterada (rc 6)" 6 \
+  "d['status'] == 'base_alterada' and d['base_contrato'] == 'main' and d['base_atual'] == 'develop' and d['bloqueia_apenas_despacho_afetado'] is True" \
+  --validar-contrato "$CONTRATO_DUAS_ETAPAS" --config "$FIX14" --local-config "$TMP/local-base-develop.toml" \
+  --sha eeeae0ce2d259406ca6ce3d8b59ddf4c42ebe6bc
+
+CONTRATO_BASE_EXPLICITA="$TMP/contrato-base-explicita.json"
+rodar "r2 emite contrato com --base explícita (staging)" 0 \
+  "d['status'] == 'selecionado' and d['base'] == 'staging'" \
+  --config "$FIX14" --papel implementacao --onda 434 --projeto exemplo --us TG-141 --rodada 1 --base staging \
+  --saida "$CONTRATO_BASE_EXPLICITA"
+
+rodar "r2 (Menor 2): --validar-contrato com --base explícita igual respeita a escolha explícita" 0 \
+  "d['status'] == 'contrato_valido' and d['base'] == 'staging'" \
+  --validar-contrato "$CONTRATO_BASE_EXPLICITA" --config "$FIX14" --base staging
+
+rodar "r2 (Menor 2): --validar-contrato com --base explícita diferente retorna base_alterada (rc 6)" 6 \
+  "d['status'] == 'base_alterada' and d['base_contrato'] == 'staging' and d['base_atual'] == 'main'" \
+  --validar-contrato "$CONTRATO_BASE_EXPLICITA" --config "$FIX14" --base main
+
+# Menor 3: escopo incoerente com seleção (aliases_autorizados) e com autonomia configurada é recusado
+python3 - "$CONTRATO_DUAS_ETAPAS" "$TMP/contrato-escopo-aliases.json" "$TMP/contrato-escopo-merge.json" <<'PY'
+import json, sys
+from pathlib import Path
+
+base = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+
+d1 = json.loads(json.dumps(base))
+d1["escopo_autorizacao"]["aliases_autorizados"] = []
+Path(sys.argv[2]).write_text(json.dumps(d1), encoding="utf-8")
+
+d2 = json.loads(json.dumps(base))
+d2["escopo_autorizacao"]["merge_automatico"] = ["main"]
+Path(sys.argv[3]).write_text(json.dumps(d2), encoding="utf-8")
+PY
+
+rodar "r2 (Menor 3): escolhido fora de aliases_autorizados é recusado como contrato_invalido (rc 2)" 2 \
+  "d['status'] == 'contrato_invalido' and d['motivo'] == 'escopo_autorizacao_incompativel'" \
+  --validar-contrato "$TMP/contrato-escopo-aliases.json" --config "$FIX14"
+
+rodar "r2 (Menor 3): merge_automatico adulterado para ['main'] é recusado mesmo com hash intacto (rc 2)" 2 \
+  "d['status'] == 'contrato_invalido' and d['motivo'] == 'escopo_autorizacao_incompativel' and 'merge_automatico' in d['campos_divergentes']" \
+  --validar-contrato "$TMP/contrato-escopo-merge.json" --config "$FIX14"
+
 printf '\nTotal: %d, falhas: %d\n' "$TOTAL" "$FALHAS"
 [ "$FALHAS" -eq 0 ]

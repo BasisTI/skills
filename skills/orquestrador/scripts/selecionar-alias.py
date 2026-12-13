@@ -677,6 +677,7 @@ def validar_contrato_arquivo(
     config: dict[str, Any] | None = None,
     politica_cli: str | None = None,
     modelo_pane: str | None = None,
+    base_atual: str | None = None,
 ) -> tuple[dict[str, Any], int]:
     """Valida um artefato de contrato JSON existente."""
     try:
@@ -780,7 +781,10 @@ def validar_contrato_arquivo(
 
     if observado.get("conferido") is True:
         obs_mod = str(observado.get("modelo") or "").strip()
-        if obs_mod.lower() != str(escolhido.get("modelo", "")).strip().lower():
+        if (
+            obs_mod.lower() != str(escolhido.get("modelo", "")).strip().lower()
+            or observado.get("familia") != escolhido.get("familia")
+        ):
             return {
                 "status": "pane_divergente",
                 "acao": "barrar_envio",
@@ -790,17 +794,48 @@ def validar_contrato_arquivo(
                 "propagar_para_outras_us": False,
             }, 5
 
+    campos_id_invalidos: list[str] = []
+    for campo_str in ("onda", "projeto", "us", "base"):
+        val = contrato.get(campo_str)
+        if not isinstance(val, str) or not val.strip():
+            campos_id_invalidos.append(campo_str)
+    rodada_val = contrato.get("rodada")
+    if isinstance(rodada_val, bool) or not isinstance(rodada_val, int) or rodada_val < 1:
+        campos_id_invalidos.append("rodada")
+    if campos_id_invalidos:
+        return {
+            "status": "contrato_invalido",
+            "motivo": "identificacao_despacho_invalida",
+            "campos_invalidos": campos_id_invalidos,
+        }, 2
+
     if not isinstance(contrato.get("descartes"), list):
         return {"status": "contrato_invalido", "motivo": "descartes_invalido"}, 2
 
-    if not isinstance(contrato.get("escopo_autorizacao"), dict):
+    escopo_aut = contrato.get("escopo_autorizacao")
+    if not isinstance(escopo_aut, dict):
         return {"status": "contrato_invalido", "motivo": "escopo_autorizacao_invalido"}, 2
+
+    aliases_aut = escopo_aut.get("aliases_autorizados")
+    if aliases_aut is not None:
+        if not isinstance(aliases_aut, list) or not all(isinstance(a, str) for a in aliases_aut):
+            return {
+                "status": "contrato_invalido",
+                "motivo": "escopo_autorizacao_incompativel",
+                "detalhe": "aliases_autorizados inválido",
+            }, 2
+        if escolhido.get("alias") not in aliases_aut:
+            return {
+                "status": "contrato_invalido",
+                "motivo": "escopo_autorizacao_incompativel",
+                "detalhe": "escolhido fora de aliases_autorizados",
+            }, 2
 
     executor_familias = contrato.get("executor_familias")
     if not isinstance(executor_familias, list):
         return {"status": "contrato_invalido", "motivo": "executor_familias_invalido"}, 2
 
-    excecao = bool(contrato.get("escopo_autorizacao", {}).get("excecao_familia"))
+    excecao = bool(escopo_aut.get("excecao_familia"))
     if contrato.get("papel") == "revisao" and not excecao:
         if not executor_familias:
             return {"status": "contrato_invalido", "motivo": "executor_nao_informado"}, 2
@@ -824,6 +859,21 @@ def validar_contrato_arquivo(
                 "propagar_para_outras_us": False,
             }, 6
 
+    base_contrato = contrato["base"].strip()
+    if base_atual is not None:
+        base_cli_limpa = base_atual.strip()
+        if not base_cli_limpa:
+            return {"status": "erro_uso", "erro": "--base vazio"}, 2
+        if base_contrato != base_cli_limpa:
+            return {
+                "status": "base_alterada",
+                "acao": "revalidar_despacho",
+                "base_contrato": base_contrato,
+                "base_atual": base_cli_limpa,
+                "bloqueia_apenas_despacho_afetado": True,
+                "propagar_para_outras_us": False,
+            }, 6
+
     if config is not None:
         politica_atual, erro_pol = resolver_politica(config, politica_cli)
         if erro_pol or politica_atual is None:
@@ -839,6 +889,42 @@ def validar_contrato_arquivo(
                 "propagar_para_outras_us": False,
             }, 6
 
+        if base_atual is None and isinstance(config.get("projetos"), dict):
+            proj_cfg = config["projetos"].get(contrato.get("projeto"))
+            if isinstance(proj_cfg, dict) and isinstance(proj_cfg.get("branch_base"), str):
+                base_cfg = proj_cfg["branch_base"].strip()
+                if base_cfg and base_cfg != base_contrato:
+                    return {
+                        "status": "base_alterada",
+                        "acao": "revalidar_despacho",
+                        "base_contrato": base_contrato,
+                        "base_atual": base_cfg,
+                        "bloqueia_apenas_despacho_afetado": True,
+                        "propagar_para_outras_us": False,
+                    }, 6
+
+        aut_esperada = extrair_autonomia_efetiva(config, contrato.get("projeto"))
+        esperado_aut = {
+            "modo_autonomo": aut_esperada.get("modo_autonomo"),
+            "acoes_automaticas": list(aut_esperada.get("acoes_automaticas", []))
+            if isinstance(aut_esperada.get("acoes_automaticas"), list)
+            else [],
+            "merge_automatico": list(aut_esperada.get("merge_automatico", []))
+            if isinstance(aut_esperada.get("merge_automatico"), list)
+            else [],
+            "transicoes_automaticas": list(aut_esperada.get("transicoes_automaticas", []))
+            if isinstance(aut_esperada.get("transicoes_automaticas"), list)
+            else [],
+        }
+        divergencias_aut = [k for k, v in esperado_aut.items() if escopo_aut.get(k) != v]
+        if divergencias_aut:
+            return {
+                "status": "contrato_invalido",
+                "motivo": "escopo_autorizacao_incompativel",
+                "campos_divergentes": divergencias_aut,
+            }, 2
+
+    observado_final = observado
     if modelo_pane is not None:
         obs, erro_pane = conferir_modelo_pane(escolhido, modelo_pane, executor_familias, excecao)
         if erro_pane is not None:
@@ -851,6 +937,7 @@ def validar_contrato_arquivo(
                 "bloqueia_apenas_despacho_afetado": True,
                 "propagar_para_outras_us": False,
             }, 5
+        observado_final = obs
 
     return {
         "status": "contrato_valido",
@@ -858,9 +945,10 @@ def validar_contrato_arquivo(
         "politica": contrato["politica"],
         "hash_politica": hash_pol,
         "papel": contrato["papel"],
+        "base": base_contrato,
         "sha": sha_contrato,
         "escolhido": escolhido,
-        "observado": observado,
+        "observado": observado_final,
     }, 0
 
 
@@ -987,6 +1075,7 @@ def main(argv: list[str] | None = None) -> int:
             config=config,
             politica_cli=args.politica,
             modelo_pane=args.modelo_efetivo_pane,
+            base_atual=args.base,
         )
         print(json.dumps(resultado, ensure_ascii=False))
         return rc
