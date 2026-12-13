@@ -346,16 +346,14 @@ REAL="$AQUI/../../../../agents"
 rc=0; bash "$SCRIPT" --agentes "$REAL" --destino "$RAIZ/real" >/dev/null 2>&1 || rc=$?
 confere "papéis reais (qa-adversarial, planejador) geram com tools completo e corpo idêntico" "$([ $rc = 0 ] && tem "$RAIZ/real/planejador/agent.md" "$TODAS" && tem "$RAIZ/real/qa-adversarial/agent.md" "$TODAS" && mesmo_corpo "$REAL/planejador.md" "$RAIZ/real/planejador/agent.md" && mesmo_corpo "$REAL/qa-adversarial.md" "$RAIZ/real/qa-adversarial/agent.md"; echo $?)"
 
-# ---------------------------------------------------------------- perfil do agy (N1, orq #111)
-# defeito: o exemplo `--settings` mantinha em `allow` comandos de leitura que o próprio
-# texto diz liberarem escrita por redirecionamento (`grep x > arquivo`).
+# ---------------------------------------------------------------- perfil do agy (orq #111 e orq #141)
+# Garante que agy.md usa permissões globais de ~/.gemini/antigravity-cli/settings.json,
+# omite --settings por papel, mantém --mode auto e proíbe bypass.
 PERFIL="$AQUI/../../references/harnesses/agy.md"
-ALLOW="$(grep -m1 '^ *"allow": \[' "$PERFIL")"
-ASK="$(grep -m1 '^ *"ask": \[' "$PERFIL")"
-confere "perfil: o exemplo --settings achou as linhas allow e ask" "$([ -n "$ALLOW" ] && [ -n "$ASK" ]; echo $?)"
-for c in ls grep head tail cat find; do
-  confere "perfil: command($c) fora do allow do exemplo e em ask" "$(! printf '%s' "$ALLOW" | grep -q "command($c)" && printf '%s' "$ASK" | grep -q "command($c)"; echo $?)"
-done
+confere "perfil: exige permissões globais de ~/.gemini/antigravity-cli/settings.json" "$(grep -q '~/.gemini/antigravity-cli/settings.json' "$PERFIL"; echo $?)"
+confere "perfil: não instrui lançar com --settings <arquivo>" "$(! grep -q 'start --kind agy .*--settings' "$PERFIL"; echo $?)"
+confere "perfil: mantém --mode auto e proíbe --dangerously-skip-permissions" "$(grep -q -- '--mode auto' "$PERFIL" && grep -q -- '--dangerously-skip-permissions' "$PERFIL"; echo $?)"
+confere "perfil: declara que política comum não concede autorização de merge ou deploy" "$(grep -qi 'merge ou deploy' "$PERFIL"; echo $?)"
 confere "perfil: grava mainAgent: true e não 'mainAgent: false' como o frontmatter gerado" "$(grep -q 'mainAgent: true' "$PERFIL" && ! grep -q 'frontmatter.*mainAgent: false' "$PERFIL"; echo $?)"
 
 if [ "$falhas" -eq 0 ]; then echo "todos os casos passaram"; exit 0; fi

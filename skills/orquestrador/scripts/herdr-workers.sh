@@ -141,6 +141,20 @@ cmd_start() {
     [ -n "$pane" ] || uso "pane vazio no par: $par"
   done
 
+  if [ "$kind" = "agy" ]; then
+    local arg
+    for arg in "${args[@]+"${args[@]}"}"; do
+      case "$arg" in
+        --settings|--settings=*)
+          uso "worker agy usa as permissões globais de ~/.gemini/antigravity-cli/settings.json; omita --settings por papel"
+          ;;
+        --dangerously-skip-permissions|--dangerously-skip-permissions=*)
+          uso "bypass (--dangerously-skip-permissions) é proibido no lançamento do agy"
+          ;;
+      esac
+    done
+  fi
+
   local resultados="[]" falhas=0 out rc cod msg ok
   for par in "${pares[@]}"; do
     nome="${par%%=*}"

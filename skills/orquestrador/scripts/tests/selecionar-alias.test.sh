@@ -538,5 +538,362 @@ rodar "opencode-go/ com modelo inventado (opencode-go/mystery-deepseek-99) conti
   "d['status'] == 'par_invalido' and d['motivo'] == 'executor_modelo_desconhecido:opencode-go/mystery-deepseek-99'" \
   --config "$TMP/opencode-go.toml" --papel revisao --executor-modelo opencode-go/mystery-deepseek-99
 
+# 26. Roadmap 2A (orq #141): Fixture pública sintética com 14 aliases, contrato JSON versionado e hash não sensível
+FIXTURES="$DIR/tests/fixtures"
+FIX14="$FIXTURES/orquestrador-14-aliases.toml"
+FIX_LOCAL="$FIXTURES/orquestrador-local-sintetico.toml"
+FIX_POL_DESC="$FIXTURES/politica-desconhecida.toml"
+
+python3 - "$FIX14" "$SCRIPT" <<'PY'
+import importlib.util, sys, tomllib
+from pathlib import Path
+
+cfg = tomllib.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+spec = importlib.util.spec_from_file_location("sel", sys.argv[2])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+aliases = cfg["aliases"]
+assert len(aliases) == 14, f"esperado 14 aliases na fixture sintética, veio {len(aliases)}"
+for nome, dados in aliases.items():
+    info, erro = mod.validar_alias(nome, dados)
+    assert erro is None and info is not None, f"alias inválido na fixture: {nome} -> {erro}"
+PY
+confere "fixture pública sintética tem 14 aliases válidos" $?
+
+CONTRATO_OK="$TMP/contrato-r1.json"
+rodar "emite contrato JSON versionado completo em stdout e --saida atômico (base inferida do projeto)" 0 \
+  "d['versao_contrato'] == '1.0' and d['politica'] == 'separacao-familias-v1' and d['hash_politica'].startswith('sha256:') and len(d['hash_politica']) == 71 and d['onda'] == '434' and d['projeto'] == 'exemplo' and d['us'] == 'TG-141' and d['papel'] == 'revisao' and d['rodada'] == 1 and d['base'] == 'main' and d['sha'] == 'a1b2c3d' and d['escopo_autorizacao']['escopo'] == 'revisao_somente_leitura' and d['escolhido']['alias'] == 'revisao-padrao' and d['observado'] == {'conferido': True, 'modelo': 'gpt-6.3-astra', 'familia': 'gpt', 'divergencia': False, 'motivo': None} and d['bloqueia_apenas_despacho_afetado'] is False" \
+  --config "$FIX14" --papel revisao --onda 434 --projeto exemplo --us TG-141 --rodada 1 \
+  --sha a1b2c3d --escopo-autorizacao revisao_somente_leitura \
+  --executor-alias implementacao-agy --modelo-efetivo-pane gpt-6.3-astra --saida "$CONTRATO_OK"
+
+python3 - "$CONTRATO_OK" <<'PY'
+import json, sys
+from pathlib import Path
+texto = Path(sys.argv[1]).read_text(encoding="utf-8")
+d = json.loads(texto)
+assert d["versao_contrato"] == "1.0"
+for proibido in ("glab_config_dir", "/tmp/sintetico/glab", "/tmp/sintetico/repos", ".ai-memory.toml", "exemplo.usuario", "settings.json"):
+    assert proibido not in texto, f"dado sensível/pessoal vazou no contrato: {proibido}"
+PY
+confere "contrato gravado em --saida não transporta credenciais, caminhos pessoais, prompts ou settings" $?
+
+# 27. Hash da política é insensível a caminhos pessoais/identidades e sensível à configuração local
+cat >"$TMP/sensivel-alterado.toml" <<'TOML'
+politica = "separacao-familias-v1"
+
+[coordenador]
+artefatos = "/outro/caminho/pessoal/nao-sensivel-ao-hash"
+taiga_responsavel_padrao = "outra.pessoa"
+
+[autonomia]
+modo_autonomo = true
+transicoes_automaticas = ["Ready for test", "Waiting for deployment:testado", "Done:main", "Done:testado-main", "Done:config"]
+merge_automatico = ["develop"]
+acoes_automaticas = ["limpeza", "tirar-draft", "rebase-conflito", "par-padrao"]
+
+[identidades.revisao]
+glab_config_dir = "/caminho/privado/do/usuario/glab"
+
+[projetos.exemplo]
+caminho = "/caminho/privado/repo"
+memoria_config = "/caminho/privado/.ai-memory.toml"
+branch_base = "main"
+TOML
+
+python3 - "$FIX14" "$TMP/sensivel-alterado.toml" "$FIX_LOCAL" "$SCRIPT" <<'PY'
+import json, subprocess, sys, tomllib
+from pathlib import Path
+
+base_txt = Path(sys.argv[1]).read_text(encoding="utf-8")
+# Copia só aliases e selecao da fixture 14 para o arquivo com dados sensíveis alterados
+base_cfg = tomllib.loads(base_txt)
+alt_txt = Path(sys.argv[2]).read_text(encoding="utf-8")
+# Acrescenta aliases e selecao idênticos aos da fixture 14
+linhas = [alt_txt]
+for nome, dados in base_cfg["aliases"].items():
+    linhas.append(f"\n[aliases.{nome}]")
+    for k, v in dados.items():
+        if isinstance(v, bool):
+            linhas.append(f"{k} = {'true' if v else 'false'}")
+        else:
+            linhas.append(f'{k} = "{v}"')
+for sel in base_cfg["selecao"]:
+    linhas.append("\n[[selecao]]")
+    for k, v in sel.items():
+        if isinstance(v, list):
+            itens = ", ".join(f'"{x}"' for x in v)
+            linhas.append(f"{k} = [{itens}]")
+        else:
+            linhas.append(f'{k} = "{v}"')
+Path(sys.argv[2]).write_text("\n".join(linhas) + "\n", encoding="utf-8")
+
+def rodar_json(args):
+    out = subprocess.check_output([sys.argv[4], *args], text=True)
+    return json.loads(out)
+
+c1 = rodar_json(["--config", sys.argv[1], "--papel", "revisao", "--projeto", "exemplo", "--executor-alias", "implementacao-agy"])
+c2 = rodar_json(["--config", sys.argv[2], "--papel", "revisao", "--projeto", "exemplo", "--executor-alias", "implementacao-agy"])
+c3 = rodar_json(["--config", sys.argv[1], "--local-config", sys.argv[3], "--papel", "revisao", "--projeto", "exemplo", "--executor-alias", "implementacao-agy"])
+
+assert c1["hash_politica"] == c2["hash_politica"], "hash mudou ao alterar apenas caminhos pessoais/identidades"
+assert c1["hash_politica"] != c3["hash_politica"], "hash não mudou ao aplicar orquestrador.local.toml"
+assert c3["escolhido"]["alias"] == "revisao-opencode-deepseek"
+assert c3["escolhido"]["modelo"] == "opencode/deepseek-v3.2"
+assert c3["escolhido"]["familia"] == "deepseek"
+PY
+confere "hash_politica ignora dados sensíveis/pessoais e muda com configuração local (incluindo ID OpenCode)" $?
+
+# 28. Múltiplos executores do delta: família de QUALQUER executor do delta fica inelegível na revisão
+rodar "múltiplos executores no delta (claude + gemini) descartam ambas famílias e escolhem gpt" 0 \
+  "d['escolhido']['familia'] == 'gpt' and d['executor_familias'] == ['claude', 'gemini'] and d['executor_familia'] is None" \
+  --config "$FIX14" --papel revisao --executor-alias implementacao-padrao --executor-alias implementacao-agy
+
+rodar "múltiplos executores no delta (gpt + gemini + claude) pulam todas e caem para deepseek (opencode-go)" 0 \
+  "d['escolhido']['alias'] == 'implementacao-deepseek' and d['escolhido']['familia'] == 'deepseek' and set(d['executor_familias']) == {'gpt', 'gemini', 'claude'}" \
+  --config "$FIX14" --papel revisao \
+  --executor-alias implementacao-codex \
+  --executor-alias implementacao-agy \
+  --executor-modelo claude-opus-5-5
+
+rodar "múltiplos executores no delta invalidam revisor ativo que colida com qualquer executor" 0 \
+  "d['acao'] == 'trocar' and d['escolhido']['alias'] == 'implementacao-deepseek' and d['descartes'][0]['revisor_ativo'] is True and d['descartes'][0]['motivo'] == 'mesma_familia_executor'" \
+  --config "$FIX14" --papel revisao \
+  --executor-alias implementacao-codex \
+  --executor-alias implementacao-agy \
+  --executor-alias implementacao-padrao \
+  --revisor-ativo revisao-fallback
+
+# 29. Diferenciação escolhido vs observado e bloqueio apenas do despacho afetado
+CONTRATO_DIV="$TMP/contrato-divergente.json"
+rodar "pane divergente registra escolhido vs observado e bloqueia apenas o despacho afetado" 5 \
+  "d['status'] == 'pane_divergente' and d['escolhido']['modelo'] == 'gpt-6.3-astra' and d['observado'] == {'conferido': True, 'modelo': 'gpt-6-sol', 'familia': 'gpt', 'divergencia': True, 'motivo': 'modelo_pane_divergente'} and d['bloqueia_apenas_despacho_afetado'] is True and d['propagar_para_outras_us'] is False" \
+  --config "$FIX14" --papel revisao --executor-alias implementacao-agy --modelo-efetivo-pane gpt-6-sol --saida "$CONTRATO_DIV"
+
+# 30. Fable opcional no planejamento complexo sem depender de data fixa
+rodar "planejamento complexo com Fable disponível em 2099 continua elegível (sem expiração por data fixa)" 0 \
+  "d['escolhido']['alias'] == 'planejamento-complexo' and d['escolhido']['modelo'] == 'claude-fable-5-2'" \
+  --config "$FIX14" --papel planejamento --complexidade alta --agora "2099-12-31T23:59:59Z"
+
+cat >"$TMP/sem-fable.toml" <<'TOML'
+[aliases.planejamento-astra]
+harness = "codex"
+modelo = "gpt-6.3-astra"
+familia = "gpt"
+esforco = "high"
+
+[aliases.planejamento-agy]
+harness = "agy"
+modelo = "gemini-4-neon-xhigh"
+familia = "gemini"
+esforco = ""
+
+[[selecao]]
+papel = "planejamento"
+complexidade = "alta"
+risco = "*"
+alias = "planejamento-complexo"
+fallback = ["planejamento-astra", "planejamento-agy"]
+TOML
+
+rodar "planejamento complexo com Fable ausente do TOML cai para Astra High e Neon XHigh" 0 \
+  "d['escolhido']['alias'] == 'planejamento-astra' and d['descartes'][0]['alias'] == 'planejamento-complexo' and d['descartes'][0]['motivo'] == 'alias_inexistente'" \
+  --config "$TMP/sem-fable.toml" --papel planejamento --complexidade alta
+
+# 31. Política desconhecida (TOML e CLI)
+rodar "política desconhecida no TOML falha com erro_config (rc 2)" 2 \
+  "d['status'] == 'erro_config' and d['motivo'] == 'politica_desconhecida'" \
+  --config "$FIX_POL_DESC" --papel implementacao
+
+rodar "política desconhecida via --politica falha com erro_config (rc 2)" 2 \
+  "d['status'] == 'erro_config' and d['motivo'] == 'politica_desconhecida'" \
+  --config "$FIX14" --politica outra-politica --papel implementacao
+
+# 32. Campo ausente no TOML (harness_ausente) e no contrato (--validar-contrato)
+cat >"$TMP/sem-harness.toml" <<'TOML'
+[aliases.sem-harness]
+modelo = "gpt-6.3-astra"
+familia = "gpt"
+esforco = "medium"
+
+[aliases.valido]
+harness = "codex"
+modelo = "gpt-6-sol"
+familia = "gpt"
+esforco = "medium"
+
+[[selecao]]
+papel = "revisao"
+complexidade = "*"
+risco = "*"
+alias = "sem-harness"
+fallback = ["valido"]
+TOML
+
+rodar "alias com campo harness ausente é descartado com harness_ausente" 0 \
+  "d['escolhido']['alias'] == 'valido' and d['descartes'][0]['motivo'] == 'harness_ausente'" \
+  --config "$TMP/sem-harness.toml" --papel revisao --executor-modelo gemini-4-neon-medium
+
+rodar "--validar-contrato aceita contrato válido com SHA e política conferidos" 0 \
+  "d['status'] == 'contrato_valido' and d['sha'] == 'a1b2c3d'" \
+  --validar-contrato "$CONTRATO_OK" --sha a1b2c3d --config "$FIX14" --modelo-efetivo-pane gpt-6.3-astra
+
+# Remover campo obrigatório do contrato
+python3 - "$CONTRATO_OK" "$TMP/contrato-campo-ausente.json" <<'PY'
+import json, sys
+from pathlib import Path
+d = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+del d["hash_politica"]
+Path(sys.argv[2]).write_text(json.dumps(d), encoding="utf-8")
+PY
+rodar "--validar-contrato detecta campo ausente (hash_politica)" 2 \
+  "d['status'] == 'contrato_invalido' and d['motivo'] == 'campo_ausente' and 'hash_politica' in d['campos_ausentes']" \
+  --validar-contrato "$TMP/contrato-campo-ausente.json"
+
+# Inserir campo proibido (prompt / token / settings_json)
+python3 - "$CONTRATO_OK" "$TMP/contrato-campo-proibido.json" <<'PY'
+import json, sys
+from pathlib import Path
+d = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+d["prompt"] = "texto de prompt nao permitido"
+Path(sys.argv[2]).write_text(json.dumps(d), encoding="utf-8")
+PY
+rodar "--validar-contrato rejeita campo proibido (prompt)" 2 \
+  "d['status'] == 'contrato_invalido' and d['motivo'] == 'campo_proibido_no_contrato' and 'prompt' in d['campos_proibidos']" \
+  --validar-contrato "$TMP/contrato-campo-proibido.json"
+
+rodar "--validar-contrato rejeita contrato gravado com pane_divergente" 5 \
+  "d['status'] == 'pane_divergente'" \
+  --validar-contrato "$CONTRATO_DIV"
+
+# 33. Alteração de SHA (na emissão e na validação) e alteração de política
+rodar "alteração de SHA na emissão (--sha != --sha-esperado) bloqueia com sha_alterado (rc 6)" 6 \
+  "d['status'] == 'sha_alterado' and d['sha'] == 'deadbee' and d['sha_esperado'] == 'a1b2c3d' and d['bloqueia_apenas_despacho_afetado'] is True" \
+  --config "$FIX14" --papel revisao --executor-alias implementacao-agy --sha deadbee --sha-esperado a1b2c3d
+
+rodar "alteração de SHA em --validar-contrato bloqueia com sha_alterado (rc 6)" 6 \
+  "d['status'] == 'sha_alterado' and d['sha_contrato'] == 'a1b2c3d' and d['sha_atual'] == 'deadbee'" \
+  --validar-contrato "$CONTRATO_OK" --sha deadbee
+
+rodar "alteração de política em --validar-contrato (--local-config diferente) bloqueia com politica_alterada (rc 6)" 6 \
+  "d['status'] == 'politica_alterada' and d['bloqueia_apenas_despacho_afetado'] is True" \
+  --validar-contrato "$CONTRATO_OK" --config "$FIX14" --local-config "$FIX_LOCAL"
+
+rodar "--sha com formato inválido falha com erro_uso (rc 2)" 2 \
+  "d['status'] == 'erro_uso'" \
+  --config "$FIX14" --papel implementacao --sha "nao-eh-sha!"
+
+# 34. IDs de OpenCode cruzados/inventados continuam rejeitados
+rodar "opencode-go/deepseek-v3-neon (família cruzada) é rejeitado" 4 \
+  "d['status'] == 'par_invalido' and d['motivo'] == 'executor_modelo_desconhecido:opencode-go/deepseek-v3-neon'" \
+  --config "$FIX14" --papel revisao --executor-modelo opencode-go/deepseek-v3-neon
+
+rodar "opencode-go/glm-5-astra (família cruzada) é rejeitado" 4 \
+  "d['status'] == 'par_invalido' and d['motivo'] == 'executor_modelo_desconhecido:opencode-go/glm-5-astra'" \
+  --config "$FIX14" --papel revisao --executor-modelo opencode-go/glm-5-astra
+
+# 35. Regressões r1 (orq #141): ida e volta em duas etapas (observado real, divergente, ausente), identificação, base alterada e escopo incoerente
+CONTRATO_DUAS_ETAPAS="$TMP/contrato-duas-etapas.json"
+rodar "r2 etapa 1: gera contrato sem --modelo-efetivo-pane (observado ainda não conferido)" 0 \
+  "d['status'] == 'selecionado' and d['observado'] == {'conferido': False, 'modelo': None, 'familia': None, 'divergencia': False, 'motivo': None}" \
+  --config "$FIX14" --papel revisao --executor-familia gemini \
+  --onda 434 --projeto exemplo --us 141 --rodada 1 --sha eeeae0ce2d259406ca6ce3d8b59ddf4c42ebe6bc \
+  --saida "$CONTRATO_DUAS_ETAPAS"
+
+rodar "r2 etapa 2 (Sério): --validar-contrato com --modelo-efetivo-pane registra modelo real e família no sucesso" 0 \
+  "d['status'] == 'contrato_valido' and d['base'] == 'main' and d['observado'] == {'conferido': True, 'modelo': 'gpt-6.3-astra', 'familia': 'gpt', 'divergencia': False, 'motivo': None}" \
+  --validar-contrato "$CONTRATO_DUAS_ETAPAS" --config "$FIX14" \
+  --sha eeeae0ce2d259406ca6ce3d8b59ddf4c42ebe6bc --modelo-efetivo-pane gpt-6.3-astra
+
+rodar "r2 etapa 2 sem --modelo-efetivo-pane preserva observado anterior (não conferido)" 0 \
+  "d['status'] == 'contrato_valido' and d['observado'] == {'conferido': False, 'modelo': None, 'familia': None, 'divergencia': False, 'motivo': None}" \
+  --validar-contrato "$CONTRATO_DUAS_ETAPAS" --config "$FIX14" \
+  --sha eeeae0ce2d259406ca6ce3d8b59ddf4c42ebe6bc
+
+rodar "r2 etapa 2 com modelo divergente no pane barra com pane_divergente (rc 5)" 5 \
+  "d['status'] == 'pane_divergente' and d['observado'] == {'conferido': True, 'modelo': 'gpt-6-sol', 'familia': 'gpt', 'divergencia': True, 'motivo': 'modelo_pane_divergente'}" \
+  --validar-contrato "$CONTRATO_DUAS_ETAPAS" --config "$FIX14" \
+  --sha eeeae0ce2d259406ca6ce3d8b59ddf4c42ebe6bc --modelo-efetivo-pane gpt-6-sol
+
+rodar "r2 etapa 2 com modelo da mesma família do executor no pane barra (rc 5)" 5 \
+  "d['status'] == 'pane_divergente' and d['observado'] == {'conferido': True, 'modelo': 'gemini-4-neon-high', 'familia': 'gemini', 'divergencia': True, 'motivo': 'modelo_pane_mesma_familia_executor'}" \
+  --validar-contrato "$CONTRATO_DUAS_ETAPAS" --config "$FIX14" \
+  --sha eeeae0ce2d259406ca6ce3d8b59ddf4c42ebe6bc --modelo-efetivo-pane gemini-4-neon-high
+
+rodar "r2 etapa 2 com modelo ausente/vazio no pane barra com modelo_pane_desconhecido (rc 5)" 5 \
+  "d['status'] == 'pane_divergente' and d['observado'] == {'conferido': True, 'modelo': None, 'familia': None, 'divergencia': True, 'motivo': 'modelo_pane_desconhecido'}" \
+  --validar-contrato "$CONTRATO_DUAS_ETAPAS" --config "$FIX14" \
+  --sha eeeae0ce2d259406ca6ce3d8b59ddf4c42ebe6bc --modelo-efetivo-pane ""
+
+# Menor 1: contrato sem identificação do despacho é recusado na validação; SHA opcional continua válido
+CONTRATO_SEM_ID="$TMP/contrato-sem-id.json"
+rodar "r2 consulta simples sem identificação do despacho continua permitida na emissão" 0 \
+  "d['status'] == 'selecionado' and d['onda'] is None and d['projeto'] is None and d['us'] is None and d['rodada'] is None and d['base'] is None" \
+  --config "$FIX14" --papel revisao --executor-familia gemini --saida "$CONTRATO_SEM_ID"
+
+rodar "r2 (Menor 1): --validar-contrato recusa contrato sem identificação do despacho" 2 \
+  "d['status'] == 'contrato_invalido' and d['motivo'] == 'identificacao_despacho_invalida' and set(d['campos_invalidos']) == {'onda', 'projeto', 'us', 'base', 'rodada'}" \
+  --validar-contrato "$CONTRATO_SEM_ID"
+
+CONTRATO_SEM_SHA="$TMP/contrato-sem-sha.json"
+rodar "r2 contrato com identificação completa e sem SHA passa em --validar-contrato" 0 \
+  "d['status'] == 'selecionado' and d['sha'] is None" \
+  --config "$FIX14" --papel implementacao --onda 434 --projeto exemplo --us TG-141 --rodada 1 \
+  --saida "$CONTRATO_SEM_SHA"
+
+rodar "r2 --validar-contrato aceita contrato completo com SHA ausente (opcional)" 0 \
+  "d['status'] == 'contrato_valido' and d['sha'] is None and d['base'] == 'main'" \
+  --validar-contrato "$CONTRATO_SEM_SHA" --config "$FIX14"
+
+# Menor 2: troca da base inferida na configuração local é detectada; --base explícita é respeitada
+cat >"$TMP/local-base-develop.toml" <<'TOML'
+[projetos.exemplo]
+branch_base = "develop"
+TOML
+
+rodar "r2 (Menor 2): troca de branch_base inferida no local-config retorna base_alterada (rc 6)" 6 \
+  "d['status'] == 'base_alterada' and d['base_contrato'] == 'main' and d['base_atual'] == 'develop' and d['bloqueia_apenas_despacho_afetado'] is True" \
+  --validar-contrato "$CONTRATO_DUAS_ETAPAS" --config "$FIX14" --local-config "$TMP/local-base-develop.toml" \
+  --sha eeeae0ce2d259406ca6ce3d8b59ddf4c42ebe6bc
+
+CONTRATO_BASE_EXPLICITA="$TMP/contrato-base-explicita.json"
+rodar "r2 emite contrato com --base explícita (staging)" 0 \
+  "d['status'] == 'selecionado' and d['base'] == 'staging'" \
+  --config "$FIX14" --papel implementacao --onda 434 --projeto exemplo --us TG-141 --rodada 1 --base staging \
+  --saida "$CONTRATO_BASE_EXPLICITA"
+
+rodar "r2 (Menor 2): --validar-contrato com --base explícita igual respeita a escolha explícita" 0 \
+  "d['status'] == 'contrato_valido' and d['base'] == 'staging'" \
+  --validar-contrato "$CONTRATO_BASE_EXPLICITA" --config "$FIX14" --base staging
+
+rodar "r2 (Menor 2): --validar-contrato com --base explícita diferente retorna base_alterada (rc 6)" 6 \
+  "d['status'] == 'base_alterada' and d['base_contrato'] == 'staging' and d['base_atual'] == 'main'" \
+  --validar-contrato "$CONTRATO_BASE_EXPLICITA" --config "$FIX14" --base main
+
+# Menor 3: escopo incoerente com seleção (aliases_autorizados) e com autonomia configurada é recusado
+python3 - "$CONTRATO_DUAS_ETAPAS" "$TMP/contrato-escopo-aliases.json" "$TMP/contrato-escopo-merge.json" <<'PY'
+import json, sys
+from pathlib import Path
+
+base = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+
+d1 = json.loads(json.dumps(base))
+d1["escopo_autorizacao"]["aliases_autorizados"] = []
+Path(sys.argv[2]).write_text(json.dumps(d1), encoding="utf-8")
+
+d2 = json.loads(json.dumps(base))
+d2["escopo_autorizacao"]["merge_automatico"] = ["main"]
+Path(sys.argv[3]).write_text(json.dumps(d2), encoding="utf-8")
+PY
+
+rodar "r2 (Menor 3): escolhido fora de aliases_autorizados é recusado como contrato_invalido (rc 2)" 2 \
+  "d['status'] == 'contrato_invalido' and d['motivo'] == 'escopo_autorizacao_incompativel'" \
+  --validar-contrato "$TMP/contrato-escopo-aliases.json" --config "$FIX14"
+
+rodar "r2 (Menor 3): merge_automatico adulterado para ['main'] é recusado mesmo com hash intacto (rc 2)" 2 \
+  "d['status'] == 'contrato_invalido' and d['motivo'] == 'escopo_autorizacao_incompativel' and 'merge_automatico' in d['campos_divergentes']" \
+  --validar-contrato "$TMP/contrato-escopo-merge.json" --config "$FIX14"
+
 printf '\nTotal: %d, falhas: %d\n' "$TOTAL" "$FALHAS"
 [ "$FALHAS" -eq 0 ]
