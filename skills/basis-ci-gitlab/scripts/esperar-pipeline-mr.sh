@@ -232,7 +232,20 @@ ler_jobs_pipeline() {
   if JOBS_RAW=$("${GLAB[@]}" api --paginate "projects/:id/pipelines/${pid_arg}/jobs?per_page=100&include_retried=true" 2>&1); then
     local limpo
     limpo=$(printf '%s' "$JOBS_RAW" | tr -d '\000-\037')
-    if JOBS_JSON=$(jq -sc 'if length == 0 then [] elif all(type == "array") then add else error("nao-array") end' <<<"$limpo" 2>/dev/null); then
+    if JOBS_JSON=$(jq -sc '
+      if length == 0 then []
+      elif all(type == "array") then
+        add
+        | if all(type == "object"
+                 and (.id | type == "number")
+                 and (.name | type == "string" and length > 0)
+                 and (.status | type == "string" and length > 0))
+          then .
+          else error("job-incompleto")
+          end
+      else error("nao-array")
+      end
+    ' <<<"$limpo" 2>/dev/null); then
       return 0
     fi
   fi
@@ -276,6 +289,9 @@ revalidar_mr() {
   if [ "$modo" = "terminal" ] && [ "$r_pstatus" != "$pstatus" ]; then
     return 1
   fi
+  if [ "$modo" = "sinal" ] && [ "$r_pstatus" != "$pstatus" ]; then
+    return 1
+  fi
   return 0
 }
 
@@ -284,7 +300,8 @@ registrar_falha_leitura() {
   local detalhe_raw="$2"
   falhas_leitura=$((falhas_leitura + 1))
   local msg
-  msg=$(printf '%s' "$detalhe_raw" | tr -d '\000-\037' | cut -c1-160)
+  msg=$(printf '%s' "$detalhe_raw" | tr -d '\000-\037')
+  msg="${msg:0:160}"
   ultimo="inconclusivo: $contexto"
   if erro_permanente "$detalhe_raw" || [ "$falhas_leitura" -ge "$MAX_FALHAS_LEITURA" ]; then
     echo "evidência inconclusiva ($contexto; $falhas_leitura falha(s) ou erro permanente): $msg" >&2
@@ -387,15 +404,29 @@ avaliar_falhas_obrigatorias() {
     local rc=0
     revalidar_mr "sinal" || rc=$?
     if [ "$rc" -eq 1 ]; then
-      printf '%s  head ou pipeline mudou durante a leitura dos jobs; descartando sinais da leitura anterior\n' "$(date +%H:%M:%S)"
+      printf '%s  head, pipeline ou status mudou durante a leitura dos jobs; descartando sinais da leitura anterior\n' "$(date +%H:%M:%S)"
       return 1
     elif [ "$rc" -eq 2 ]; then
       return 2
     fi
 
+    # Confirma que cada job candidato segue sendo a tentativa ativa (sem retry superando o ID).
+    if ! ler_jobs_pipeline "$pid"; then
+      return 2
+    fi
+    local ativas_conf
+    ativas_conf=$(resumir_tentativas_ativas "$JOBS_JSON")
+
     local item chave jname jid jtent jstatus jreason jurl
     for item in "${candidatas[@]}"; do
       IFS=$'\x1f' read -r chave jname jid jtent jstatus jreason jurl <<<"$item"
+      if ! jq -e --arg nome "$jname" --argjson id "$jid" '
+        any(.[]; .name == $nome and .id == $id and .status == "failed" and ((.allow_failure // false) == false) and ((.retried // false) == false))
+      ' <<<"$ativas_conf" >/dev/null 2>&1; then
+        printf '%s  job %s (id %s) substituído ou alterado antes do envio; descartando sinal obsoleto\n' \
+          "$(date +%H:%M:%S)" "$jname" "$jid"
+        continue
+      fi
       SINAIS_EMITIDOS["$chave"]=1
       emitir_sinal "$jname" "$jid" "$jtent" "$jstatus" "$jreason" "$jurl"
     done
@@ -408,6 +439,12 @@ ultimo=""
 falhas_leitura=0
 declare -A SINAIS_EMITIDOS=()
 declare -A OBS_TRANSITORIAS=()
+
+if [ -n "$ARQUIVO_SINAIS" ] && [ -s "$ARQUIVO_SINAIS" ]; then
+  while IFS= read -r chave_existente; do
+    [ -n "$chave_existente" ] && SINAIS_EMITIDOS["$chave_existente"]=1
+  done < <(jq -Rr 'fromjson? | select(type == "object" and .tipo == "falha-job-obrigatorio") | [(.projeto // ""), (.pipeline_id // "" | tostring), (.job // ""), (.tentativa // "" | tostring), (.sha // "")] | join("|")' "$ARQUIVO_SINAIS" 2>/dev/null || true)
+fi
 
 while :; do
   if ler_mr; then
@@ -451,7 +488,7 @@ while :; do
         case "$pstatus" in
           success)
             obrig_pendentes=$(jq '[.[] | select((.allow_failure // false) == false and (.retried // false) == false and (.status == "running" or .status == "pending" or .status == "created" or .status == "waiting_for_resource" or .status == "preparing" or .status == "scheduled"))] | length' <<<"$ativas")
-            obrig_ruins=$(jq '[.[] | select((.allow_failure // false) == false and (.retried // false) == false and (.status == "failed" or .status == "canceled"))] | length' <<<"$ativas")
+            obrig_invalidos=$(jq '[.[] | select((.allow_failure // false) == false and (.retried // false) == false and (.status != "success" and .status != "skipped" and .status != "manual" and .status != "running" and .status != "pending" and .status != "created" and .status != "waiting_for_resource" and .status != "preparing" and .status != "scheduled"))] | length' <<<"$ativas")
             if [ "$obrig_pendentes" -gt 0 ]; then
               falhas_leitura=0
               estado="pipeline $pid do head ${head:0:8}: aguardando $obrig_pendentes job(s) obrigatório(s) finalizar(em)"
@@ -459,8 +496,8 @@ while :; do
                 printf '%s  %s\n' "$(date +%H:%M:%S)" "$estado"
                 ultimo="$estado"
               fi
-            elif [ "$obrig_ruins" -gt 0 ]; then
-              registrar_falha_leitura "inconsistência: pipeline #$pid marcada success com $obrig_ruins job(s) obrigatório(s) falhado(s)/cancelado(s)" "pipeline success com job obrigatório falhado"
+            elif [ "$obrig_invalidos" -gt 0 ]; then
+              registrar_falha_leitura "inconsistência: pipeline #$pid marcada success com $obrig_invalidos job(s) obrigatório(s) em estado inválido/falhado" "pipeline success com job obrigatório inválido ou falhado"
             else
               cq_job=$(jq -c '[.[] | select(.name == "check-quality" and (.retried // false) == false)][0] // {}' <<<"$ativas")
               cq=$(jq -r '.status // "ausente"' <<<"$cq_job")
@@ -470,10 +507,12 @@ while :; do
                 trace_raw=""
                 if ! trace_raw=$("${GLAB[@]}" api "projects/:id/jobs/${cq_id}/trace" 2>&1); then
                   registrar_falha_leitura "leitura do trace de check-quality #$cq_id" "$trace_raw"
-                elif [ -z "$(printf '%s' "$trace_raw" | tr -d '[:space:]')" ]; then
+                elif [[ ! "$trace_raw" =~ [^[:space:]] ]]; then
                   registrar_falha_leitura "trace de check-quality #$cq_id vazio" "trace vazio"
-                elif printf '%s' "$trace_raw" | jq -e 'type == "object" and (has("message") or has("error"))' >/dev/null 2>&1; then
+                elif [[ "$trace_raw" == "{"* ]] && jq -e 'type == "object" and (has("message") or has("error"))' <<<"$trace_raw" >/dev/null 2>&1; then
                   registrar_falha_leitura "erro ao ler trace de check-quality #$cq_id" "$trace_raw"
+                elif [[ "$trace_raw" != *"Nenhuma mudança detectada"* ]] && [[ "$trace_raw" != *"Job succeeded"* ]]; then
+                  registrar_falha_leitura "trace de check-quality #$cq_id incompleto (sem conclusão Job succeeded)" "$trace_raw"
                 else
                   rc_rev=0
                   revalidar_mr "aceite" || rc_rev=$?
@@ -485,7 +524,7 @@ while :; do
                   else
                     falhas_leitura=0
                     printf 'pipeline %s sha %s status %s check-quality %s %s\n' "$pid" "$head" "$pstatus" "$cq" "$purl"
-                    if printf '%s' "$trace_raw" | grep -aq 'Nenhuma mudança detectada'; then
+                    if [[ "$trace_raw" == *"Nenhuma mudança detectada"* ]]; then
                       printf 'check-quality sem análise: "Nenhuma mudança detectada" (nenhum target tocado)\n'
                       exit 4
                     fi
