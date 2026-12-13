@@ -2,7 +2,7 @@
 
 - Origem (coordenador: rótulo, nome de agente e pane como `<workspace>/<pane>`, com o id entre parênteses), missão, projeto e story com critérios de aceite.
 - Worker: rótulo, nome de agente e pane (`<workspace>/<pane>`, id entre parênteses) do destinatário ([nomes](../references/despacho.md#nomes-dos-panes)).
-- Alias e harness/modelo/esforço resolvidos.
+- Alias e harness/modelo/família/esforço resolvidos (família distinta de quem implementou o delta, conferida no pane antes do envio).
 - Papel qa-adversarial: origem e modo autorizado. Revisor `agy`: o coordenador confere `agy agents` **antes** do lançamento (o `agent.md` do `agy` é gerado por `scripts/agy-gerar-papeis.sh`, com `tools`) e passa `--agent qa-adversarial` no `start` (opção da sessão, não vale pelo prompt); o pacote registra o papel já selecionado. Com o papel fora da lista, `start` sem `--agent` e o pacote traz o conteúdo do arquivo (modo arquivo, reserva) e a adaptação registrada ([agy](../references/harnesses/agy.md#papéis-como-agentes-nativos)).
 - MR aberta (formato de [como citar](../SKILL.md#como-citar-uma-mr-ou-pr)), SHA a revisar, base, worktree e estado de conflitos.
 - Relatório do executor, evidências, pipeline e suspeitas Sonar.

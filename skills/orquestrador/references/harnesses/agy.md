@@ -233,14 +233,16 @@ Os papéis `qa-adversarial` e `planejador` são agentes globais do `agy`, lidos 
 
 ## Fallback
 
-Depois do ensaio da orq #108, as cadeias de `[[selecao]]` incluem o `agy` (orq #109, 2026-11-21; [configuração](../configuracao.md#alias-agy)):
+As cadeias de `[[selecao]]` incluem o `agy` sempre respeitando a [separação de famílias](../configuracao.md#separação-de-famílias-executor-e-revisor) (orq #109 e orq #139):
 
 | Papel | Cadeia |
 |---|---|
-| Implementação | `implementacao-padrao` → `implementacao-agy` (`gemini-4-neon-medium`) → `implementacao-fallback` → `implementacao-reserva` |
-| Revisão | `revisao-padrao` → `revisao-agy` (`gemini-4-neon-high`) → `revisao-fallback` → `revisao-reserva` |
-| Planejamento | `planejamento-padrao` → `planejamento-complexo` → `planejamento-agy` (`gemini-4-neon-xhigh`) |
+| Implementação | `implementacao-padrao` (`claude`) → `implementacao-agy` (`gemini-4-neon-medium`, `gemini`) |
+| Revisão | `revisao-padrao` (`gpt-6.3-astra`, `gpt`) → `revisao-sol` (`gpt-6-sol`, `gpt`) → `revisao-agy` (`gemini-4-neon-high`, `gemini`) → `revisao-fallback` (`claude-opus-5-5`, `claude`) → `revisao-reserva` (`claude-fable-5-2`, `claude`, só com cota independente) |
+| Planejamento (`complexidade = "alta"`) | `planejamento-complexo` (`claude-fable-5-2`, temporário, sem expiração por data) → `planejamento-astra` (`gpt-6.3-astra`, `high`, permanente) → `planejamento-agy` (`gemini-4-neon-xhigh`, permanente) |
+| Planejamento (`complexidade = "*"`) | `planejamento-padrao` (`claude-opus-5-5`) → `planejamento-astra` (`gpt-6.3-astra`, `high`) → `planejamento-agy` (`gemini-4-neon-xhigh`) |
 
-- A troca é a [troca por limite](../configuracao.md#troca-por-limite): imediata, até o fim da story, no mesmo pane. Para o `agy` ela traz o custo das [aprovações](#aprovações-do-coordenador): o coordenador precisa estar no pane para dar as de comando, e o worker `agy` não avança sozinho. Em modo autônomo, registre a troca no aviso ao usuário e olhe o pane com mais frequência.
+- Na revisão, se quem implementou o delta for da família `gemini` (ex.: `implementacao-agy` com Neon Medium), `revisao-agy` (Neon High, `gemini`) é eliminado na seleção inicial, na retomada e na troca por cota.
+- A troca é a [troca por limite](../configuracao.md#troca-por-limite): imediata, até o fim da story enquanto elegível, no mesmo pane, sem propagar para outras US e sem reiniciar o revisor ativo só porque a cota do padrão voltou. Para o `agy` ela traz o custo das [aprovações](#aprovações-do-coordenador): o coordenador precisa estar no pane para dar as de comando, e o worker `agy` não avança sozinho. Em modo autônomo, registre a troca no aviso ao usuário e olhe o pane com mais frequência.
 - Na troca para o `agy` valem o lançamento acima (modo `auto`, sem `--effort`) e, para revisor e planejador, o papel gerado em [papéis](#papéis-como-agentes-nativos). Se o papel não estiver listado em `agy agents`, o modo arquivo é a reserva registrada.
 - O sinal de limite do próprio `agy` segue desconhecido ([limite de uso](#limite-de-uso)): um worker `agy` parado sem relatório e sem diálogo no pane exige olhar o pane, não presumir cota.

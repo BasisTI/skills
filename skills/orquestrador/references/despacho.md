@@ -24,7 +24,7 @@ US que já tem dono não é trocada por este passo: dono diferente do padrão é
 
 ## Par padrão
 
-"Despacha a TG-x" sem executor e revisor indicados, com `"par-padrao"` em `acoes_automaticas` ([configuração](configuracao.md#acoes_automaticas)), usa os aliases `implementacao-padrao` e `revisao-padrao`, sem perguntar. Registre o par resolvido. Executor ou revisor citado pela pessoa, ou preferência persistente, vale mais que o padrão; sem `"par-padrao"` na lista, ou sem um dos dois aliases no arquivo, a pergunta é concreta.
+"Despacha a TG-x" sem executor e revisor indicados, com `"par-padrao"` em `acoes_automaticas` ([configuração](configuracao.md#acoes_automaticas)), usa os aliases `implementacao-padrao` e `revisao-padrao` (que têm famílias distintas: `claude` e `gpt`, com Astra Medium como revisor padrão antes de Sol Medium), sem perguntar. Registre o par resolvido e a família de cada papel. Executor ou revisor citado pela pessoa, ou preferência persistente, vale mais que o padrão **dentro do contrato de [separação de famílias](configuracao.md#separação-de-famílias-executor-e-revisor)**: se a escolha avulsa formar par da mesma família (mesmo com clientes diferentes) ou indicar modelo desconhecido, o contrato prevalece e exige decisão explícita de exceção; sem `"par-padrao"` na lista, ou sem um dos dois aliases no arquivo, a pergunta é concreta.
 
 ## Worktree e pacote
 

@@ -34,53 +34,96 @@ merge_automatico = ["develop"]
 # - "par-padrao": "despacha" sem executor/revisor usa implementacao-padrao e revisao-padrao.
 acoes_automaticas = ["limpeza", "tirar-draft", "rebase-conflito", "par-padrao"]
 
+# Família explícita em todo alias (orq #139): nunca inferir apenas do cliente (`harness`) ou esforço.
+# Mapeamento canônico: Neon -> "gemini"; Sol e Astra -> "gpt"; Fable, Sonnet e Opus -> "claude";
+# DeepSeek -> "deepseek"; GLM -> "glm" (famílias próprias mesmo sob o mesmo cliente).
+# Modelo desconhecido ou sem família explícita não é aceito automaticamente.
 [aliases.implementacao-padrao]
 harness = "claude-code"
 modelo = "claude-opus-5-5"
+familia = "claude"
 esforco = "medium"
 ambiente = "local"
 
+# Revisor padrão: GPT-6.3 Astra Medium e depois Sol Medium, sempre respeitando separação de família
+# em relação a quem implementou o delta. Sol e Astra são ambos "gpt" e não formam par entre si.
 [aliases.revisao-padrao]
 harness = "codex"
-modelo = "gpt-6-sol"
+modelo = "gpt-6.3-astra"
+familia = "gpt"
 esforco = "medium"
 ambiente = "local"
 
-# Alternativo de revisão: entra só quando o revisor atual para por limite de uso
-# (mensagem de limite do harness no pane), nunca pelo menu "Approaching rate limits".
-# Depois da troca, fica até o fim da story, no mesmo pane.
+[aliases.revisao-sol]
+harness = "codex"
+modelo = "gpt-6-sol"
+familia = "gpt"
+esforco = "medium"
+ambiente = "local"
+
+# Alternativos de revisão (família claude): entram quando os anteriores estão indisponíveis ou
+# pertencem à mesma família do executor do delta.
+# Se compartilharem a mesma cota no ambiente, declare o mesmo `cota_grupo` nos dois aliases;
+# Fable só é tentado se tiver cota independente disponível.
 [aliases.revisao-fallback]
 harness = "claude-code"
+modelo = "claude-opus-5-5"
+familia = "claude"
+esforco = "medium"
+ambiente = "local"
+
+[aliases.revisao-reserva]
+harness = "claude-code"
 modelo = "claude-fable-5-2"
+familia = "claude"
 esforco = "medium"
 ambiente = "local"
 
 [aliases.planejamento-padrao]
 harness = "claude-code"
 modelo = "claude-opus-5-5"
+familia = "claude"
 esforco = "medium"
 ambiente = "local"
 
-# Aliases agy: entram nas cadeias de [[selecao]] abaixo (orq #109, depois do ensaio da orq #108,
-# conforme a D2): primeiro fallback da implementação e da revisão, último do planejamento.
-# Valem também como alias avulso, escolhido explicitamente.
+# Planejamento complexo: Fable é temporário (sem expiração presumida por data).
+# O fallback permanente (planejamento-astra e planejamento-agy) independe da disponibilidade de Fable.
+[aliases.planejamento-complexo]
+harness = "claude-code"
+modelo = "claude-fable-5-2"
+familia = "claude"
+esforco = "high"
+ambiente = "local"
+
+[aliases.planejamento-astra]
+harness = "codex"
+modelo = "gpt-6.3-astra"
+familia = "gpt"
+esforco = "high"
+ambiente = "local"
+
+# Aliases agy: entram nas cadeias de [[selecao]] abaixo respeitando separação de família.
+# Valem também como alias avulso, escolhido explicitamente (dentro do contrato de famílias).
 # O id completo vai em "modelo" (o esforço já vem nele) e "esforco" fica vazio: o lançamento
 # passa só --model <id>, sem --effort. Confira os ids em `agy models`.
 [aliases.implementacao-agy]
 harness = "agy"
 modelo = "gemini-4-neon-medium"
+familia = "gemini"
 esforco = ""
 ambiente = "local"
 
 [aliases.revisao-agy]
 harness = "agy"
 modelo = "gemini-4-neon-high"
+familia = "gemini"
 esforco = ""
 ambiente = "local"
 
 [aliases.planejamento-agy]
 harness = "agy"
 modelo = "gemini-4-neon-xhigh"
+familia = "gemini"
 esforco = ""
 ambiente = "local"
 
@@ -96,14 +139,21 @@ papel = "revisao"
 complexidade = "*"
 risco = "*"
 alias = "revisao-padrao"
-fallback = ["revisao-agy", "revisao-fallback"]
+fallback = ["revisao-sol", "revisao-agy", "revisao-fallback", "revisao-reserva"]
+
+[[selecao]]
+papel = "planejamento"
+complexidade = "alta"
+risco = "*"
+alias = "planejamento-complexo"
+fallback = ["planejamento-astra", "planejamento-agy"]
 
 [[selecao]]
 papel = "planejamento"
 complexidade = "*"
 risco = "*"
 alias = "planejamento-padrao"
-fallback = ["planejamento-agy"]
+fallback = ["planejamento-astra", "planejamento-agy"]
 
 # Identidade GitLab por papel: o pane do worker recebe GLAB_CONFIG_DIR com este caminho.
 # O token fica no config.yml desse diretório (chmod 600), nunca aqui. Papel sem entrada usa o glab do usuário.
