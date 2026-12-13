@@ -616,6 +616,7 @@ português e frouxo; é anterior à convenção atual e o único assim. A conven
 
 **Antes do merge:**
 
+- [ ] Head, origem da pipeline (`merge_request_event`), pipeline completa, `check-quality` efetivo e Sonar revalidados no SHA atual (diagnóstico antecipado nunca substitui aceite)
 - [ ] Revisão `qa-adversarial` por outro agente, sobre o SHA atual da MR, com desfecho `aprovada`
 - [ ] Draft retirado só com essa revisão aprovada e a pré-condição cumprida (ou, com a tag `config`, na devolução)
 - [ ] Discussões dos achados resolvidas pela revisão que confirmou a correção
@@ -632,7 +633,7 @@ português e frouxo; é anterior à convenção atual e o único assim. A conven
 | Script | Muta? | Uso |
 |---|---|---|
 | `scripts/estado-pipeline.sh` | Não | Reconcilia projeto, `ref` do template, presença das variáveis, pipeline da branch e da MR, e o trace do primeiro job que falhou |
-| `scripts/esperar-pipeline-mr.sh <mr>` | Não | Espera a pipeline do head da MR terminar e diz se serve de aceite (0 aceita, 1 não serve, 3 limite de tempo, 4 verde sem análise). Use-o em vez de montar laço de espera |
+| `scripts/esperar-pipeline-mr.sh [--sinais <arquivo>] <mr>` | Só no arquivo `--sinais`, se informado | Espera a pipeline do head da MR terminar e diz se serve de aceite (0 aceita, 1 não serve, 2 uso, 3 limite de tempo, 4 verde sem análise, 5 evidência inconclusiva). Durante a execução, observa jobs obrigatórios e emite sinal consumível (`SINAL_FALHA_OBRIGATORIA <json>` e NDJSON em `--sinais`) uma vez por projeto/pipeline/job/tentativa/SHA sem antecipar aceite nem bloquear em falha transitória, opcional ou substituída. Testes: `scripts/tests/esperar-pipeline-mr.test.sh` |
 | `scripts/espera-arquivo.sh <arquivo> [--padrao <regex>] [--limite-s n]` | Não | Espera um log de build/teste existir e, com `--padrao`, uma linha casar (ex.: `BUILD (SUCCESS\|FAILURE)`); imprime as últimas linhas (0 casou, 2 limite sem o arquivo aparecer, 3 limite sem o padrão casar, 4 arquivo ilegível, 64 uso). Use-o em vez de `sleep` + `grep`; rode em segundo plano |
 | `scripts/espera-processo.sh --pid <pid> \| --marcador <arquivo> [--limite-s n]` | Não | Espera um processo local terminar por `kill -0` ou por arquivo marcador, sem olhar linha de comando (0 terminou, 2 PID já inexistente, 3 limite de tempo, 64 uso; o PID que já terminou antes de começar também sai 2). Use-o em vez de `pgrep -f`. Testes dos dois: `scripts/tests/espera-arquivo-processo.test.sh` |
 | `scripts/esperar-checks-pr.sh <owner/repo> <pr>` | Não | GitHub: espera os checks do head do PR terminarem (0 todos verdes, 1 algum falhou, 2 sem checks, 3 limite de tempo, 64 uso). Use-o em vez de `sleep` + `gh pr checks`; rode em segundo plano. Testes: `scripts/tests/esperar-checks-pr.test.sh` |

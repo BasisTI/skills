@@ -51,15 +51,17 @@ Aceite a pipeline só quando as duas condições valem:
   `check-quality` não analisou nada (MR aberta para `main`, `ref` do template antigo, ou
   pipeline de branch em vez de pipeline de MR).
 
-**Para esperar, use `scripts/esperar-pipeline-mr.sh <mr>`**, de dentro do repositório. Ele
-repete a leitura acima até o `head_pipeline` ser do head e ter terminado, e sai com 0 (aceita:
-pipeline e `check-quality` em `success`, com análise), 1 (terminou e não serve), 3 (limite de
-tempo, padrão 1 h) ou 4 (**verde sem análise**: o `check-quality` passou dizendo "Nenhuma
-mudança detectada", porque a MR não tocou caminho de target). O 4 é o normal numa story com
-a tag `config`; numa mudança de código, significa que nada foi avaliado — investigue o
-`ci/pipeline.toml` em vez de devolver. Imprime uma linha por mudança de estado e sempre o resumo final — rode-o direto
-num monitor ou em segundo plano, sem laço em volta. Não improvise essa espera: na US #14 do
-`plataforma-iac`, um laço feito na hora com `set -- $out` sob zsh nunca casou o SHA, e o
+**Para esperar, use `scripts/esperar-pipeline-mr.sh <mr>`**, de dentro do repositório (opcionalmente `--sinais <arquivo>` ou `ARQUIVO_SINAIS` para gravar eventos em NDJSON, e `--jobs-obrigatorios <lista>` / `JOBS_OBRIGATORIOS`). Ele repete a leitura acima até o `head_pipeline` ser do head, ter origem `merge_request_event` e terminar, e sai com 0 (aceita: pipeline completa e `check-quality` mais recente em `success`, com análise efetiva e head revalidado), 1 (terminou e não serve), 2 (uso/ambiente), 3 (limite de tempo, padrão 1 h), 4 (**verde sem análise**: o `check-quality` passou dizendo "Nenhuma mudança detectada", porque a MR não tocou caminho de target) ou 5 (**evidência inconclusiva**: falha permanente ou repetida de API ou de leitura do trace). O 4 é o normal numa story com a tag `config`; numa mudança de código, significa que nada foi avaliado — investigue o `ci/pipeline.toml` em vez de devolver.
+
+**Aviso antecipado de falha obrigatória (sem antecipar o aceite):** enquanto a pipeline do head está em execução, `scripts/esperar-pipeline-mr.sh` também lê os jobs paginados (com retries) e emite um sinal consumível (`SINAL_FALHA_OBRIGATORIA <json>` no stdout e, se configurado, uma linha JSON em `--sinais <arquivo>`) **uma única vez** por `(projeto, pipeline, job, tentativa, SHA)` quando um job obrigatório falha na tentativa ativa. O coordenador pode entregar esse sinal durante a execução para que o executor já comece a corrigir sem aguardar todos os demais jobs terminarem, enquanto o script continua observando os demais resultados (ou acompanha o novo SHA após um push de correção). Falha transitória (`runner_system_failure`, `stuck_or_timeout_failure`, `api_failure`, `unknown_failure`, etc.), job opcional (`allow_failure: true`) e tentativa substituída por retry **não** são classificados como bloqueio definitivo.
+
+**Diagnóstico antecipado e aceite são separados:**
+- Saída de alerta nunca se transforma em sucesso (`0`).
+- Falha de API ou leitura de evidência (MR, jobs paginados, origem da pipeline ou trace do `check-quality`) mantém o estado **inconclusivo** (falha fechada: retenta e, persistindo, sai `5`, nunca `0`).
+- Antes do aceite e antes do merge, revalide **head**, **origem da pipeline** (`merge_request_event`, nunca `external`), **pipeline completa**, **`check-quality` efetivo**, **Sonar**, **revisão** e **discussões**.
+
+Imprime uma linha por mudança de estado e sempre o resumo final — rode-o direto
+num monitor ou em segundo plano, sem laço em volta. Não improvise essa espera: um laço feito na hora com `set -- $out` sob zsh nunca casou o SHA, e o
 agente ficou 30 minutos parado depois de a pipeline terminar, até o monitor estourar.
 
 **No GitHub**, a espera equivalente é `scripts/esperar-checks-pr.sh <owner/repo> <pr>` (sai 0 com

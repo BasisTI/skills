@@ -1,0 +1,498 @@
+#!/usr/bin/env bash
+# Testa esperar-pipeline-mr.sh com um `glab` falso no PATH (nada toca o GitLab).
+# Uso: bash tests/esperar-pipeline-mr.test.sh   (também: zsh -c 'bash tests/esperar-pipeline-mr.test.sh')
+#
+# Fixtures em $FAKE. Para cada tipo de chamada (mr, jobs, trace) o glab falso
+# conta as invocações: a n-ésima usa `<tipo>.<n>.json` (ou `.txt` no trace),
+# ou `<tipo>.<id>.<n>` / `<tipo>.<id>`, com fallback para `<tipo>.json`/`.txt`.
+# Se existir `<tipo>.erro` (ou `<tipo>.<n>.erro`), devolve o conteúdo e sai 1.
+set -euo pipefail
+
+AQUI="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT="$AQUI/../esperar-pipeline-mr.sh"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/esperar-pipeline-mr.XXXXXX")"
+trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
+mkdir -p "$TMP/bin" "$TMP/f"
+
+cat > "$TMP/bin/glab" <<'FAKE'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "$FAKE/chamadas.txt"
+
+tipo=""
+chave=""
+case "$*" in
+  "mr view "*)
+    tipo="mr"
+    ;;
+  "api "*"/pipelines/"*"/jobs"*)
+    tipo="jobs"
+    chave=$(sed -E 's#.*pipelines/([0-9]+)/jobs.*#\1#' <<<"$*")
+    ;;
+  "api "*"/jobs/"*"/trace"*)
+    tipo="trace"
+    chave=$(sed -E 's#.*jobs/([0-9]+)/trace.*#\1#' <<<"$*")
+    ;;
+  *)
+    echo "glab falso: chamada inesperada: $*" >&2
+    exit 99
+    ;;
+esac
+
+n=$(( $(cat "$FAKE/n.$tipo" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$FAKE/n.$tipo"
+
+for e in "$FAKE/$tipo.$chave.$n.erro" "$FAKE/$tipo.$n.erro" "$FAKE/$tipo.$chave.erro" "$FAKE/$tipo.erro"; do
+  if [ -n "$chave" ] || [[ "$e" != *".$chave."* ]]; then
+    if [ -e "$e" ]; then
+      cat "$e"
+      exit 1
+    fi
+  fi
+done
+
+ext="json"
+[ "$tipo" = "trace" ] && ext="txt"
+
+for f in \
+  "$FAKE/$tipo.$chave.$n.$ext" \
+  "$FAKE/$tipo.$n.$ext" \
+  "$FAKE/$tipo.$chave.$ext" \
+  "$FAKE/$tipo.$ext"; do
+  if [ -n "$chave" ] || [[ "$f" != *".$chave."* ]]; then
+    if [ -e "$f" ]; then
+      cat "$f"
+      exit 0
+    fi
+  fi
+done
+
+echo "glab falso: sem fixture para $tipo (n=$n chave=$chave)" >&2
+exit 1
+FAKE
+chmod +x "$TMP/bin/glab"
+
+falhas=0
+limpa() {
+  find "$TMP/f" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+  : > "$TMP/f/chamadas.txt"
+}
+
+caso() { # nome saida_esperada trecho_saida [args...]
+  local nome="$1" esperado="$2" trecho="$3"; shift 3
+  local codigo=0
+  find "$TMP/f" -name 'n.*' -exec rm -f {} +
+  : > "$TMP/f/chamadas.txt"
+  PATH="$TMP/bin:$PATH" FAKE="$TMP/f" INTERVALO="${INT:-1}" MAX_FALHAS_LEITURA="${MAXF:-3}" \
+    bash "$SCRIPT" "$@" >"$TMP/saida" 2>&1 || codigo=$?
+  if [ "$codigo" = "$esperado" ] && grep -qF -- "$trecho" "$TMP/saida"; then
+    echo "ok   $nome (saída $codigo)"
+  else
+    echo "FALHA $nome: saída $codigo (esperado $esperado), faltou \"$trecho\""
+    cat "$TMP/saida"
+    falhas=$((falhas + 1))
+  fi
+}
+
+verifica() { # nome condicao_desc
+  local nome="$1"; shift
+  if "$@"; then
+    echo "ok   $nome"
+  else
+    echo "FALHA $nome"
+    cat "$TMP/saida"
+    falhas=$((falhas + 1))
+  fi
+}
+
+# mr_json <sha> <pid> <psha> <pstatus> [psource] [arquivo] [project_id] [ref_full]
+mr_json() {
+  local sha="$1" pid="$2" psha="$3" pstatus="$4" psource="${5:-merge_request_event}" arq="${6:-mr.json}" proj_id="${7:-42}" ref_full="${8:-grupo/app!10}"
+  local pipe="null"
+  if [ -n "$pid" ]; then
+    local src_json="null"
+    [ -n "$psource" ] && [ "$psource" != "NULL" ] && src_json="\"$psource\""
+    pipe=$(printf '{"id":%s,"sha":"%s","status":"%s","source":%s,"web_url":"https://gitlab.example/grupo/app/-/pipelines/%s"}' \
+      "$pid" "$psha" "$pstatus" "$src_json" "$pid")
+  fi
+  printf '{"iid":10,"project_id":%s,"references":{"full":"%s"},"sha":"%s","head_pipeline":%s,"web_url":"https://gitlab.example/grupo/app/-/merge_requests/10","description":"ok"}\n' \
+    "$proj_id" "$ref_full" "$sha" "$pipe" > "$TMP/f/$arq"
+}
+
+# job_obj <id> <name> <status> [allow_failure] [failure_reason] [retried]
+job_obj() {
+  local id="$1" name="$2" status="$3" allow="${4:-false}" reason="${5:-}" retried="${6:-false}"
+  local rjson="null"
+  [ -n "$reason" ] && rjson="\"$reason\""
+  printf '{"id":%s,"name":"%s","status":"%s","allow_failure":%s,"failure_reason":%s,"retried":%s,"web_url":"https://gitlab.example/grupo/app/-/jobs/%s"}' \
+    "$id" "$name" "$status" "$allow" "$rjson" "$retried" "$id"
+}
+
+trace_ok() {
+  printf 'Running with gitlab-runner\nAnalisando target app\nJob succeeded\n' > "$TMP/f/${1:-trace.txt}"
+}
+
+SHA_A="aaaaaaaa11111111aaaaaaaa11111111aaaaaaaa"
+SHA_B="bbbbbbbb22222222bbbbbbbb22222222bbbbbbbb"
+
+# 1. Compatibilidade: chamada posicional simples, pipeline verde + check-quality efetivo -> saída 0
+limpa
+mr_json "$SHA_A" 100 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 501 check-quality success)" > "$TMP/f/jobs.json"
+trace_ok
+caso compat-verde 0 "pipeline 100 sha $SHA_A status success check-quality success https://gitlab.example/grupo/app/-/pipelines/100" 10
+verifica compat-sem-sinal bash -c '! grep -q "^SINAL_FALHA_OBRIGATORIA " "'"$TMP/saida"'"'
+verifica compat-usa-include-retried grep -q "include_retried=true" "$TMP/f/chamadas.txt"
+verifica compat-usa-paginate grep -q -- "--paginate" "$TMP/f/chamadas.txt"
+
+# 2. Sinal antecipado durante execução + deduplicação + continua observando demais resultados + arquivo NDJSON
+limpa
+SINAIS="$TMP/f/sinais.ndjson"
+# Leituras 1..4: pipeline running (revalidações inclusas); leitura 5+: pipeline failed
+mr_json "$SHA_A" 200 "$SHA_A" running merge_request_event mr.1.json
+mr_json "$SHA_A" 200 "$SHA_A" running merge_request_event mr.2.json
+mr_json "$SHA_A" 200 "$SHA_A" running merge_request_event mr.3.json
+mr_json "$SHA_A" 200 "$SHA_A" running merge_request_event mr.4.json
+mr_json "$SHA_A" 200 "$SHA_A" running merge_request_event mr.5.json
+mr_json "$SHA_A" 200 "$SHA_A" failed  merge_request_event mr.json
+# Jobs: leituras 1..3 check-quality falhou e build-extra rodando (inclui confirmação); depois build-extra também falha
+printf '[%s,%s]\n' "$(job_obj 601 check-quality failed false script_failure)" "$(job_obj 602 build-extra running false)" > "$TMP/f/jobs.1.json"
+printf '[%s,%s]\n' "$(job_obj 601 check-quality failed false script_failure)" "$(job_obj 602 build-extra running false)" > "$TMP/f/jobs.2.json"
+printf '[%s,%s]\n' "$(job_obj 601 check-quality failed false script_failure)" "$(job_obj 602 build-extra running false)" > "$TMP/f/jobs.3.json"
+printf '[%s,%s]\n' "$(job_obj 601 check-quality failed false script_failure)" "$(job_obj 602 build-extra failed false script_failure)" > "$TMP/f/jobs.json"
+caso sinal-antecipado-e-dedup 1 "pipeline 200 sha $SHA_A status failed check-quality failed" --sinais "$SINAIS" 10
+verifica sinal-antecipado-duas-linhas-ndjson bash -c '[ "$(wc -l < "'"$SINAIS"'")" -eq 2 ]'
+verifica sinal-antecipado-primeiro-running bash -c 'jq -e '\''select(.job=="check-quality") | .diagnostico_antecipado == true and .aceite == false and .pipeline_status == "running" and .tentativa == 1 and .sha == "'"$SHA_A"'" and .projeto == "grupo/app"'\'' "'"$SINAIS"'" >/dev/null'
+verifica sinal-antecipado-segundo-job bash -c 'jq -e '\''select(.job=="build-extra") | .job_id == 602 and .tentativa == 1'\'' "'"$SINAIS"'" >/dev/null'
+verifica sinal-antecipado-stdout-dedup bash -c '[ "$(grep -c "^SINAL_FALHA_OBRIGATORIA " "'"$TMP/saida"'")" -eq 2 ]'
+
+# 3. Fluxo com correção do executor: falha em SHA_A emite sinal durante execução, executor faz push de SHA_B -> aceita SHA_B
+limpa
+SINAIS="$TMP/f/sinais-correcao.ndjson"
+mr_json "$SHA_A" 300 "$SHA_A" running merge_request_event mr.1.json
+mr_json "$SHA_A" 300 "$SHA_A" running merge_request_event mr.2.json  # revalidação do sinal em SHA_A
+mr_json "$SHA_B" 300 "$SHA_A" running merge_request_event mr.3.json  # push feito; head_pipeline ainda na 300 (SHA_A)
+mr_json "$SHA_B" 301 "$SHA_B" running merge_request_event mr.4.json  # nova pipeline 301 rodando
+mr_json "$SHA_B" 301 "$SHA_B" success merge_request_event mr.json    # nova pipeline 301 verde + revalidação
+printf '[%s,%s]\n' "$(job_obj 701 check-quality failed false script_failure)" "$(job_obj 702 outro running false)" > "$TMP/f/jobs.300.json"
+printf '[%s]\n' "$(job_obj 710 check-quality running false)" > "$TMP/f/jobs.301.1.json"
+printf '[%s]\n' "$(job_obj 710 check-quality success false)" > "$TMP/f/jobs.301.json"
+trace_ok trace.710.txt
+caso correcao-novo-sha 0 "pipeline 301 sha $SHA_B status success check-quality success" --sinais "$SINAIS" 10
+verifica correcao-sinal-sha-a bash -c 'jq -e '\''.sha == "'"$SHA_A"'" and .pipeline_id == 300 and .job == "check-quality"'\'' "'"$SINAIS"'" >/dev/null'
+verifica correcao-apenas-um-sinal bash -c '[ "$(wc -l < "'"$SINAIS"'")" -eq 1 ]'
+
+# 4. Falha transitória e job opcional NÃO geram sinal de falha obrigatória
+limpa
+SINAIS="$TMP/f/sinais-nao-bloqueio.ndjson"
+mr_json "$SHA_A" 400 "$SHA_A" running merge_request_event mr.1.json
+mr_json "$SHA_A" 400 "$SHA_A" running merge_request_event mr.2.json
+mr_json "$SHA_A" 400 "$SHA_A" success merge_request_event mr.json
+printf '[%s,%s,%s]\n' \
+  "$(job_obj 801 check-quality failed false runner_system_failure)" \
+  "$(job_obj 802 lint-opcional failed true script_failure)" \
+  "$(job_obj 803 check-extra failed false stuck_or_timeout_failure)" > "$TMP/f/jobs.1.json"
+printf '[%s,%s,%s]\n' \
+  "$(job_obj 801 check-quality failed false unknown_failure)" \
+  "$(job_obj 802 lint-opcional failed true script_failure)" \
+  "$(job_obj 803 check-extra failed false api_failure)" > "$TMP/f/jobs.2.json"
+printf '[%s,%s,%s]\n' \
+  "$(job_obj 801 check-quality failed false runner_system_failure true)" \
+  "$(job_obj 804 check-quality success false)" \
+  "$(job_obj 802 lint-opcional failed true script_failure)" > "$TMP/f/jobs.json"
+trace_ok trace.804.txt
+caso transitoria-e-opcional 0 "pipeline 400 sha $SHA_A status success check-quality success" --sinais "$SINAIS" 10
+verifica transitoria-sem-sinal bash -c '[ ! -s "'"$SINAIS"'" ]'
+verifica transitoria-log-obs grep -q "motivo transitório (runner_system_failure)" "$TMP/saida"
+
+# 5. Retry: tentativa substituída não emite sinal; nova tentativa falhando emite com tentativa=2
+limpa
+SINAIS="$TMP/f/sinais-retry.ndjson"
+# 5a: tentativa 1 falhou mas tentativa 2 já existe (running -> success): zero sinais, sai 0
+mr_json "$SHA_A" 500 "$SHA_A" running merge_request_event mr.1.json
+mr_json "$SHA_A" 500 "$SHA_A" success merge_request_event mr.json
+printf '[%s,%s]\n' \
+  "$(job_obj 901 check-quality failed false script_failure true)" \
+  "$(job_obj 902 check-quality running false)" > "$TMP/f/jobs.1.json"
+printf '[%s,%s]\n' \
+  "$(job_obj 901 check-quality failed false script_failure true)" \
+  "$(job_obj 902 check-quality success false)" > "$TMP/f/jobs.json"
+trace_ok trace.902.txt
+caso retry-substituida-verde 0 "pipeline 500 sha $SHA_A status success check-quality success" --sinais "$SINAIS" 10
+verifica retry-substituida-sem-sinal bash -c '[ ! -s "'"$SINAIS"'" ]'
+
+# 5b: tentativa 1 falha -> sinal (tentativa 1); tentativa 2 criada e falha -> sinal (tentativa 2)
+limpa
+SINAIS="$TMP/f/sinais-retry2.ndjson"
+mr_json "$SHA_A" 501 "$SHA_A" running merge_request_event mr.1.json
+mr_json "$SHA_A" 501 "$SHA_A" running merge_request_event mr.2.json # revalidação t1
+mr_json "$SHA_A" 501 "$SHA_A" running merge_request_event mr.3.json
+mr_json "$SHA_A" 501 "$SHA_A" failed  merge_request_event mr.json
+printf '[%s]\n' "$(job_obj 911 check-quality failed false script_failure false)" > "$TMP/f/jobs.1.json"
+printf '[%s]\n' "$(job_obj 911 check-quality failed false script_failure false)" > "$TMP/f/jobs.2.json"
+printf '[%s,%s]\n' \
+  "$(job_obj 911 check-quality failed false script_failure true)" \
+  "$(job_obj 912 check-quality running false)" > "$TMP/f/jobs.3.json"
+printf '[%s,%s]\n' \
+  "$(job_obj 911 check-quality failed false script_failure true)" \
+  "$(job_obj 912 check-quality failed false script_failure false)" > "$TMP/f/jobs.json"
+caso retry-duas-tentativas-falham 1 "pipeline 501 sha $SHA_A status failed check-quality failed" --sinais "$SINAIS" 10
+verifica retry-dois-sinais bash -c '[ "$(wc -l < "'"$SINAIS"'")" -eq 2 ]'
+verifica retry-tentativa-1 bash -c 'jq -e '\''select(.job_id == 911) | .tentativa == 1'\'' "'"$SINAIS"'" >/dev/null'
+verifica retry-tentativa-2 bash -c 'jq -e '\''select(.job_id == 912) | .tentativa == 2'\'' "'"$SINAIS"'" >/dev/null'
+
+# 6. SHA anterior: head_pipeline de SHA antigo (verde ou vermelho) nunca aceita nem emite sinal
+limpa
+SINAIS="$TMP/f/sinais-sha-antigo.ndjson"
+mr_json "$SHA_B" 600 "$SHA_A" success
+caso sha-anterior-verde 3 "limite de 2s atingido" --sinais "$SINAIS" 10 2
+verifica sha-anterior-sem-sinal bash -c '[ ! -s "'"$SINAIS"'" ]'
+
+limpa
+mr_json "$SHA_B" 601 "$SHA_A" failed
+caso sha-anterior-vermelho 3 "limite de 2s atingido" 10 2
+
+# 7. Mudança durante a leitura (TOCTOU):
+# 7a: MR muda de SHA_A (success) para SHA_B durante a leitura do trace -> descarta aceite de SHA_A!
+limpa
+mr_json "$SHA_A" 700 "$SHA_A" success merge_request_event mr.1.json # leitura inicial: SHA_A success
+mr_json "$SHA_B" 701 "$SHA_B" running merge_request_event mr.2.json # revalidação: já virou SHA_B!
+mr_json "$SHA_B" 701 "$SHA_B" success merge_request_event mr.json   # SHA_B termina success
+printf '[%s]\n' "$(job_obj 1001 check-quality success)" > "$TMP/f/jobs.700.json"
+printf '[%s]\n' "$(job_obj 1002 check-quality success)" > "$TMP/f/jobs.701.json"
+trace_ok trace.1001.txt
+trace_ok trace.1002.txt
+caso mudanca-durante-aceite 0 "pipeline 701 sha $SHA_B status success check-quality success" 10
+verifica mudanca-durante-aceite-log grep -q "head ou pipeline mudou durante a leitura; descartando aceite" "$TMP/saida"
+
+# 7b: MR muda de SHA_A (running com falha) para SHA_B antes de emitir sinal -> descarta sinal de SHA_A!
+limpa
+SINAIS="$TMP/f/sinais-toctou.ndjson"
+mr_json "$SHA_A" 710 "$SHA_A" running merge_request_event mr.1.json # leitura inicial SHA_A
+mr_json "$SHA_B" 711 "$SHA_B" success merge_request_event mr.2.json # revalidação antes do sinal: virou SHA_B!
+mr_json "$SHA_B" 711 "$SHA_B" success merge_request_event mr.json
+printf '[%s]\n' "$(job_obj 1011 check-quality failed false script_failure)" > "$TMP/f/jobs.710.json"
+printf '[%s]\n' "$(job_obj 1012 check-quality success)" > "$TMP/f/jobs.711.json"
+trace_ok trace.1012.txt
+caso mudanca-durante-sinal 0 "pipeline 711 sha $SHA_B status success check-quality success" --sinais "$SINAIS" 10
+verifica mudanca-durante-sinal-descartado bash -c '[ ! -s "'"$SINAIS"'" ]'
+
+# 8. Paginação: múltiplas páginas JSON concatenadas; check-quality na página 2
+limpa
+SINAIS="$TMP/f/sinais-pag.ndjson"
+mr_json "$SHA_A" 800 "$SHA_A" running merge_request_event mr.1.json
+mr_json "$SHA_A" 800 "$SHA_A" running merge_request_event mr.2.json
+mr_json "$SHA_A" 800 "$SHA_A" success merge_request_event mr.json
+# Página 1 com outro job; página 2 com job obrigatório falhado na 1ª leitura (+ confirmação), depois verde
+printf '[%s]\n[%s]\n' "$(job_obj 1101 build-a running)" "$(job_obj 1102 check-quality failed false script_failure)" > "$TMP/f/jobs.1.json"
+cp "$TMP/f/jobs.1.json" "$TMP/f/jobs.2.json"
+printf '[%s]\n[%s,%s]\n' "$(job_obj 1101 build-a success)" "$(job_obj 1102 check-quality failed false script_failure true)" "$(job_obj 1103 check-quality success)" > "$TMP/f/jobs.json"
+trace_ok trace.1103.txt
+caso paginacao 0 "pipeline 800 sha $SHA_A status success check-quality success" --sinais "$SINAIS" 10
+verifica paginacao-sinal-pagina-2 bash -c 'jq -e '\''.job == "check-quality" and .job_id == 1102 and .tentativa == 1'\'' "'"$SINAIS"'" >/dev/null'
+
+# 9. Pipeline externa (source=external e source=push) nunca aceita; source ausente falha fechado (5)
+limpa
+mr_json "$SHA_A" 900 "$SHA_A" success external
+caso pipeline-externa 3 "origem externa (external)" 10 2
+limpa
+mr_json "$SHA_A" 901 "$SHA_A" success push
+caso pipeline-push 3 "origem push (esperado merge_request_event)" 10 2
+limpa
+mr_json "$SHA_A" 902 "$SHA_A" success NULL
+caso pipeline-sem-origem 5 "origem da pipeline #902 ausente" 10 10
+
+# 10. Falha de API / leitura de evidência inconclusiva (falha fechada -> nunca sai 0!)
+# 10a: trace falha -> inconclusivo (saída 5)
+limpa
+mr_json "$SHA_A" 1000 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1201 check-quality success)" > "$TMP/f/jobs.json"
+printf 'HTTP 500 Internal Server Error\n' > "$TMP/f/trace.erro"
+caso trace-erro-api 5 "leitura do trace de check-quality #1201" 10 10
+
+# 10b: trace vazio -> inconclusivo (saída 5)
+limpa
+mr_json "$SHA_A" 1001 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1201 check-quality success)" > "$TMP/f/jobs.json"
+: > "$TMP/f/trace.txt"
+caso trace-vazio 5 "trace de check-quality #1201 vazio" 10 10
+
+# 10c: erro transitório na API de jobs recupera na 2ª tentativa
+limpa
+mr_json "$SHA_A" 1002 "$SHA_A" success
+printf 'HTTP 502 Bad Gateway\n' > "$TMP/f/jobs.1.erro"
+printf '[%s]\n' "$(job_obj 1202 check-quality success)" > "$TMP/f/jobs.json"
+trace_ok trace.1202.txt
+caso jobs-erro-transitorio-recupera 0 "pipeline 1002 sha $SHA_A status success check-quality success" 10
+
+# 10d: erro permanente HTTP 404 na MR sai 5 na 1ª tentativa
+limpa
+printf 'glab: 404 Not Found (HTTP 404)\n' > "$TMP/f/mr.erro"
+caso mr-erro-permanente 5 "erro permanente" 10 600
+verifica mr-erro-permanente-uma-leitura bash -c '[ "$(wc -l < "'"$TMP/f/chamadas.txt"'")" -eq 1 ]'
+
+# 10e: pipeline success com job obrigatório falhado (inconsistência) -> falha fechada (5)
+limpa
+mr_json "$SHA_A" 1003 "$SHA_A" success
+printf '[%s,%s]\n' "$(job_obj 1210 check-quality success)" "$(job_obj 1211 validate-pipeline-config failed false script_failure)" > "$TMP/f/jobs.json"
+trace_ok trace.1210.txt
+caso inconsistencia-success-com-job-falhado 5 "inconsistência" 10 10
+
+# 10f: jobs retorna objeto JSON de erro com exit 0 -> falha fechada (5)
+limpa
+mr_json "$SHA_A" 1004 "$SHA_A" success
+printf '{"message":"500 Internal Server Error"}\n' > "$TMP/f/jobs.json"
+caso jobs-objeto-erro-json 5 "leitura de jobs da pipeline #1004" 10 10
+
+# 10g: trace retorna objeto JSON de erro com exit 0 -> falha fechada (5)
+limpa
+mr_json "$SHA_A" 1005 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1220 check-quality success)" > "$TMP/f/jobs.json"
+printf '{"message":"404 Not found"}\n' > "$TMP/f/trace.1220.txt"
+caso trace-objeto-erro-json 5 "erro ao ler trace de check-quality #1220" 10 10
+
+# 10h: tentativa mais recente de check-quality (skipped) prevalece sobre tentativa antiga (success)
+limpa
+mr_json "$SHA_A" 1006 "$SHA_A" success
+printf '[%s,%s]\n' "$(job_obj 1230 check-quality success false "" true)" "$(job_obj 1231 check-quality skipped false)" > "$TMP/f/jobs.json"
+caso check-quality-mais-recente-skipped 1 "pipeline 1006 sha $SHA_A status success check-quality skipped" 10
+
+# 10i: consumo concorrente ao vivo durante execução (via espera-arquivo.sh) antes de a pipeline terminar
+limpa
+SINAIS_VIVO="$TMP/f/sinais-vivo.ndjson"
+mr_json "$SHA_A" 1050 "$SHA_A" running
+printf '[%s,%s]\n' "$(job_obj 1250 check-quality failed false script_failure)" "$(job_obj 1251 outro running false)" > "$TMP/f/jobs.json"
+PATH="$TMP/bin:$PATH" FAKE="$TMP/f" INTERVALO=1 MAX_FALHAS_LEITURA=3 \
+  bash "$SCRIPT" --sinais "$SINAIS_VIVO" 10 15 >"$TMP/saida" 2>&1 &
+WAIT_PID=$!
+if INTERVALO=1 bash "$AQUI/../espera-arquivo.sh" "$SINAIS_VIVO" --padrao '"tipo":"falha-job-obrigatorio"' --limite-s 5 >/dev/null 2>&1; then
+  if kill -0 "$WAIT_PID" 2>/dev/null; then
+    echo "ok   consumo-ao-vivo-durante-execucao"
+  else
+    echo "FALHA consumo-ao-vivo-durante-execucao: processo já havia saído antes da entrega"
+    falhas=$((falhas + 1))
+  fi
+else
+  echo "FALHA consumo-ao-vivo-durante-execucao: sinal não chegou a tempo"
+  cat "$TMP/saida"
+  falhas=$((falhas + 1))
+fi
+mr_json "$SHA_A" 1050 "$SHA_A" failed
+rc_vivo=0
+wait "$WAIT_PID" || rc_vivo=$?
+if [ "$rc_vivo" -eq 1 ]; then
+  echo "ok   consumo-ao-vivo-encerra-em-falha (saída 1)"
+else
+  echo "FALHA consumo-ao-vivo-encerra-em-falha: saída $rc_vivo (esperado 1)"
+  cat "$TMP/saida"
+  falhas=$((falhas + 1))
+fi
+
+# 11. Job verde sem análise ("Nenhuma mudança detectada") -> saída 4 (log curto e cauda longa sem SIGPIPE)
+limpa
+mr_json "$SHA_A" 1100 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1301 check-quality success)" > "$TMP/f/jobs.json"
+printf 'Running check-quality\nNenhuma mudança detectada\nJob succeeded\n' > "$TMP/f/trace.1301.txt"
+caso verde-sem-analise 4 "Nenhuma mudança detectada" 10
+
+# 11b. Regressão r1 bloqueante: trace longo (> pipe buffer) com "Nenhuma mudança detectada" -> saída 4 (nunca 0!)
+limpa
+mr_json "$SHA_A" 1100 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1301 check-quality success)" > "$TMP/f/jobs.json"
+{
+  printf 'Nenhuma mudança detectada\n'
+  printf 'cleanup\n%.0s' {1..20000}
+  printf 'Job succeeded\n'
+} > "$TMP/f/trace.1301.txt"
+caso verde-sem-analise-trace-longo 4 "Nenhuma mudança detectada" 10 0
+
+# 11c. Regressão r1 menor 1a: trace truncado/parcial (sem "Job succeeded") -> inconclusivo (saída 5)
+limpa
+mr_json "$SHA_A" 1101 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1302 check-quality success)" > "$TMP/f/jobs.json"
+printf 'Running with gitlab-runner\n' > "$TMP/f/trace.1302.txt"
+MAXF=1 caso trace-parcial-sem-conclusao 5 "incompleto" 10 0
+
+# 11d. Regressão r1 menor 1b: job obrigatório sem campo status ou com status desconhecido -> inconclusivo (saída 5)
+limpa
+mr_json "$SHA_A" 1102 "$SHA_A" success
+printf '[%s,{"id":1304,"name":"build","allow_failure":false}]\n' "$(job_obj 1303 check-quality success)" > "$TMP/f/jobs.json"
+trace_ok trace.1303.txt
+MAXF=1 caso job-sem-status 5 "leitura de jobs da pipeline #1102" 10 0
+
+limpa
+mr_json "$SHA_A" 1103 "$SHA_A" success
+printf '[%s,%s]\n' "$(job_obj 1305 check-quality success)" "$(job_obj 1306 build estado_desconhecido false)" > "$TMP/f/jobs.json"
+trace_ok trace.1305.txt
+MAXF=1 caso job-status-desconhecido 5 "inconsistência" 10 0
+
+# 11e. Regressão r1 menor 2a: revalidação já vê pipeline success após retry -> descarta sinal obsoleto e aceita 1302
+limpa
+SINAIS_RETRY_OBS="$TMP/f/sinais-retry-obs.ndjson"
+mr_json "$SHA_A" 1110 "$SHA_A" running merge_request_event mr.1.json
+mr_json "$SHA_A" 1110 "$SHA_A" success merge_request_event mr.json
+printf '[%s]\n' "$(job_obj 1311 check-quality failed false script_failure)" > "$TMP/f/jobs.1.json"
+printf '[%s,%s]\n' \
+  "$(job_obj 1311 check-quality failed false script_failure true)" \
+  "$(job_obj 1312 check-quality success false)" > "$TMP/f/jobs.json"
+trace_ok trace.1312.txt
+caso sinal-obsoleto-status-virou-success 0 "pipeline 1110 sha $SHA_A status success check-quality success" --sinais "$SINAIS_RETRY_OBS" 10 6
+verifica sinal-obsoleto-status-zero-sinais bash -c '[ ! -s "'"$SINAIS_RETRY_OBS"'" ] && ! grep -q "^SINAL_FALHA_OBRIGATORIA " "'"$TMP/saida"'"'
+
+# 11f. Regressão r1 menor 2b: pipeline segue running mas retry substituiu o ID antes do envio -> descarta sinal obsoleto
+limpa
+SINAIS_RETRY_ID="$TMP/f/sinais-retry-id.ndjson"
+mr_json "$SHA_A" 1111 "$SHA_A" running merge_request_event mr.1.json
+mr_json "$SHA_A" 1111 "$SHA_A" running merge_request_event mr.2.json
+mr_json "$SHA_A" 1111 "$SHA_A" success merge_request_event mr.json
+printf '[%s]\n' "$(job_obj 1321 check-quality failed false script_failure)" > "$TMP/f/jobs.1.json"
+printf '[%s,%s]\n' \
+  "$(job_obj 1321 check-quality failed false script_failure true)" \
+  "$(job_obj 1322 check-quality running false)" > "$TMP/f/jobs.2.json"
+printf '[%s,%s]\n' \
+  "$(job_obj 1321 check-quality failed false script_failure true)" \
+  "$(job_obj 1322 check-quality success false)" > "$TMP/f/jobs.json"
+trace_ok trace.1322.txt
+caso sinal-obsoleto-id-substituido 0 "pipeline 1111 sha $SHA_A status success check-quality success" --sinais "$SINAIS_RETRY_ID" 10 6
+verifica sinal-obsoleto-id-zero-sinais bash -c '[ ! -s "'"$SINAIS_RETRY_ID"'" ] && ! grep -q "^SINAL_FALHA_OBRIGATORIA " "'"$TMP/saida"'"'
+
+# 11g. Regressão r1 menor 3: reiniciar monitor com o mesmo --sinais não duplica evento no NDJSON
+limpa
+SINAIS_REINICIO="$TMP/f/sinais-reinicio.ndjson"
+mr_json "$SHA_A" 1120 "$SHA_A" failed
+printf '[%s]\n' "$(job_obj 1331 check-quality failed false script_failure)" > "$TMP/f/jobs.json"
+caso reinicio-primeira-execucao 1 "pipeline 1120 sha $SHA_A status failed check-quality failed" --sinais "$SINAIS_REINICIO" 10 0
+caso reinicio-segunda-execucao 1 "pipeline 1120 sha $SHA_A status failed check-quality failed" --sinais "$SINAIS_REINICIO" 10 0
+verifica reinicio-sem-duplicar-ndjson bash -c '[ "$(wc -l < "'"$SINAIS_REINICIO"'")" -eq 1 ]'
+
+# 12. Filtro --jobs-obrigatorios
+limpa
+SINAIS="$TMP/f/sinais-filtro.ndjson"
+mr_json "$SHA_A" 1200 "$SHA_A" failed
+printf '[%s,%s]\n' "$(job_obj 1401 outro-job failed false script_failure)" "$(job_obj 1402 check-quality failed false script_failure)" > "$TMP/f/jobs.json"
+caso filtro-jobs-obrigatorios 1 "pipeline 1200 sha $SHA_A status failed check-quality failed" --sinais "$SINAIS" --jobs-obrigatorios check-quality 10
+verifica filtro-so-check-quality bash -c '[ "$(wc -l < "'"$SINAIS"'")" -eq 1 ] && jq -e ".job == \"check-quality\"" "'"$SINAIS"'" >/dev/null'
+
+# 13. Caractere de controle cru na descrição da MR não derruba jq
+limpa
+printf '{"iid":10,"project_id":42,"references":{"full":"grupo/app!10"},"sha":"%s","head_pipeline":{"id":1300,"sha":"%s","status":"success","source":"merge_request_event","web_url":"https://gitlab.example/grupo/app/-/pipelines/1300"},"description":"a\tb\001c"}\n' "$SHA_A" "$SHA_A" > "$TMP/f/mr.json"
+printf '[%s]\n' "$(job_obj 1501 check-quality success)" > "$TMP/f/jobs.json"
+trace_ok trace.1501.txt
+caso controle-cru-mr 0 "pipeline 1300 sha $SHA_A status success check-quality success" 10
+
+# 14. Validação de uso / ambiente -> saída 2
+limpa
+caso uso-sem-args 2 "uso:"
+caso uso-mr-invalida 2 "uso:" abc
+caso uso-limite-invalido 2 "uso:" 10 -1
+caso uso-flag-desconhecida 2 "uso:" --desconhecida 10
+INT=0 caso uso-intervalo-zero 2 "INTERVALO inválido" 10
+caso uso-sinais-diretorio 2 "aponta para um diretório" --sinais "$TMP/f" 10
+
+echo
+if [ "$falhas" -eq 0 ]; then
+  echo "todos os casos passaram"
+else
+  echo "$falhas caso(s) falharam"
+  exit 1
+fi
