@@ -133,11 +133,31 @@ confere "--mode auto: --mode repassado uma vez" test "$(grep -cx -- '--mode' "$F
 confere "--mode auto: sem accept-edits" test "$(grep -cx -- 'accept-edits' "$FAKE_LOG")" -eq 0
 confere "--mode auto: os dois --add-dir repassados" test "$(grep -cx -- '--add-dir' "$FAKE_LOG")" -eq 2
 confere "--mode auto: sem --effort" test "$(grep -cx -- '--effort' "$FAKE_LOG")" -eq 0
-# orq #121: o perfil de permissões da sessão entra como --settings <arquivo> depois do kind, sem o script tocar nele
-caso "start agy com --settings (perfil por papel)" 0 iniciado -- W start --kind agy tg-1_revisor=w1:p3 -- --model gemini-4-neon-high --mode auto --settings /skills/orquestrador/assets/agy-settings-revisao.json
-confere "--settings repassado" grep -qx -- '--settings' "$FAKE_LOG"
-confere "caminho do perfil repassado" grep -qx -- '/skills/orquestrador/assets/agy-settings-revisao.json' "$FAKE_LOG"
-confere "--settings uma vez, depois do kind agy" test "$(grep -nx -- '--settings' "$FAKE_LOG" | head -1 | cut -d: -f1)" -gt "$(grep -nx 'agy' "$FAKE_LOG" | head -1 | cut -d: -f1)"
+# orq #141: todo agy (executor, revisor, planejador) usa permissões globais de ~/.gemini/antigravity-cli/settings.json,
+# omitindo --settings por papel, mantendo --mode auto e proibindo bypass (--dangerously-skip-permissions)
+caso "start agy revisor usa --mode auto sem --settings por papel" 0 iniciado -- W start --kind agy tg-1_revisor=w1:p3 -- --model gemini-4-neon-high --mode auto --add-dir /w/a --add-dir /w/b --agent qa-adversarial
+confere "revisor agy: --mode auto repassado" grep -qx -- 'auto' "$FAKE_LOG"
+confere "revisor agy: --agent qa-adversarial repassado" grep -qx -- 'qa-adversarial' "$FAKE_LOG"
+confere "revisor agy: sem --settings" test "$(grep -cx -- '--settings' "$FAKE_LOG")" -eq 0
+confere "revisor agy: sem --effort" test "$(grep -cx -- '--effort' "$FAKE_LOG")" -eq 0
+confere "revisor agy: sem bypass" test "$(grep -cx -- '--dangerously-skip-permissions' "$FAKE_LOG")" -eq 0
+
+caso "start agy planejador usa --mode auto sem --settings por papel" 0 iniciado -- W start --kind agy tg-1_planejador=w1:p4 -- --model gemini-4-neon-xhigh --mode auto --add-dir /w/a --add-dir /w/b --agent planejador
+confere "planejador agy: --agent planejador repassado" grep -qx -- 'planejador' "$FAKE_LOG"
+confere "planejador agy: sem --settings" test "$(grep -cx -- '--settings' "$FAKE_LOG")" -eq 0
+
+caso "start agy recusa --settings por papel" 2 uso -- W start --kind agy tg-1_revisor=w1:p3 -- --model gemini-4-neon-high --mode auto --settings /tmp/perfil-revisao.json
+confere "agy --settings recusado não lança nada" test "$(chamadas)" -eq 0
+
+caso "start agy recusa --settings= inline/caminho" 2 uso -- W start --kind agy tg-1_executor=w1:p3 -- --model gemini-4-neon-medium --mode auto --settings=/tmp/perfil-exec.json
+confere "agy --settings= recusado não lança nada" test "$(chamadas)" -eq 0
+
+caso "start agy recusa bypass (--dangerously-skip-permissions)" 2 uso -- W start --kind agy tg-1_executor=w1:p3 -- --model gemini-4-neon-medium --mode auto --dangerously-skip-permissions
+confere "agy bypass recusado não lança nada" test "$(chamadas)" -eq 0
+
+ASSETS_DIR="$(cd "$(dirname "$SCRIPT")/../assets" && pwd)"
+confere "assets sem agy-settings-implementacao.json" test ! -e "$ASSETS_DIR/agy-settings-implementacao.json"
+confere "assets sem agy-settings-revisao.json" test ! -e "$ASSETS_DIR/agy-settings-revisao.json"
 export FAKE_START_FALHA=tg-2_executor
 caso "start com uma falha" 1 falhou -- W start --kind claude tg-1_executor=w1:p3 tg-2_executor=w1:p4 tg-3_executor=w1:p5
 confere "start segue depois da falha" test "$(chamadas)" -eq 3
