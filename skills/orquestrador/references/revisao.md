@@ -4,17 +4,19 @@ Carregue `basis-ci-gitlab/references/revisao-da-mr.md`: ela define elegibilidade
 
 O pacote delimita a rodada conforme as seções "Severidade ancorada no ambiente real" e "Escopo por rodada" dessa referência: r1 completa; r≥2 confirma as correções e ataca o delta; consumidores e configurações reais como escopo; em story crítica, modelo de ameaça e limites aceitos já na r1. Não copie a regra para o pacote; aponte para ela.
 
-Escolha alias próprio de revisão. A configuração aprovada pelo usuário fornece harness/modelo/esforço sem perguntar a cada story. Antes de lançar, confira MR aberta, conflitos, se está atrás da base e head atual. Em conflito ou atrás da base, siga [conflito](#conflito): a base entra antes da r1.
+Escolha alias próprio de revisão de **família distinta** da de quem implementou o delta ([separação de famílias](configuracao.md#separação-de-famílias-executor-e-revisor)), conferindo a cadeia com [`scripts/selecionar-alias.py`](../scripts/selecionar-alias.py). A configuração aprovada pelo usuário fornece harness/modelo/família/esforço sem perguntar a cada story (revisor padrão GPT-6.3 Astra Medium e depois Sol Medium, respeitando famílias). Reavalie a família também na retomada e na correção (r≥2) se o executor tiver mudado. Antes de lançar, confira MR aberta, conflitos, se está atrás da base e head atual. Em conflito ou atrás da base, siga [conflito](#conflito): a base entra antes da r1.
 
 ## Revisor parado por limite
 
-O revisor atual que para por limite de uso não espera a renovação: o coordenador troca pelo próximo alias do `fallback` da revisão, no mesmo pane, e o alternativo fica até o fim da story ([troca por limite](configuracao.md#troca-por-limite)). O menu "Approaching rate limits" não é limite. Antes de cada prompt a um revisor Codex, r≥2 inclusa, confira o pane:
+O revisor atual que para por limite de uso não espera a renovação: o coordenador seleciona o próximo alias elegível do `fallback` da revisão **eliminando a família de quem implementou o delta**, guarda o motivo de cada descarte e o próximo instante conhecido para reavaliar a cota, e troca no mesmo pane ([troca por limite](configuracao.md#troca-por-limite)). O alternativo fica até o fim da story enquanto permanecer elegível — não o reinicie só porque a cota do padrão voltou, nem transporte a substituição indefinidamente para outras US. Se nenhuma família distinta estiver disponível, deixe a revisão pendente, libere capacidade e avance US independentes; qualquer exceção exige decisão explícita.
+
+**Antes de cada envio de prompt ao revisor (r1, r≥2, retomada ou troca), confira o modelo efetivo do pane** (`herdr agent read <nome> --source visible`, validável com `selecionar-alias.py --modelo-efetivo-pane <id>`). No Codex, o menu "Approaching rate limits" não é limite:
 
 ```bash
 herdr agent read <nome> --source visible | grep -q -E "Switch to gpt-6-luna|GPT-6-Luna" && echo "barrado: menu ou modelo trocado"
 ```
 
-Com o `grep` positivo, não envie o prompt. Menu aberto: Esc (nunca Enter) e confira o modelo. Se o modelo já mudou para Luna, saia e relance o Codex com o modelo padrão do alias, porque o menu não é limite. Só a parada de fato, com a mensagem de limite do harness, aciona o `fallback`.
+Com divergência de modelo, modelo desconhecido, violação de família ou `grep` positivo, não envie o prompt. Menu aberto: Esc (nunca Enter) e confira o modelo. Se o modelo do pane mudou silenciosamente (como para Luna), saia e relance com o modelo do alias resolvido, porque o menu não é limite. Só a parada de fato, com a mensagem de limite do harness, aciona o `fallback`.
 
 ## Conflito
 

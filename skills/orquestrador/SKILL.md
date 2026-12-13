@@ -11,7 +11,7 @@ Skill instalada **somente no projeto coordenador**. O código fonte pode viver n
 
 O coordenador roda num pane do workspace Herdr do projeto alvo, aberto na pasta do orquestrador; os agentes que ele lança ficam nesse mesmo workspace ([despacho](references/despacho.md#inicialização)).
 
-Leia `config/orquestrador.toml` relativo à raiz do coordenador e, se existir, `config/orquestrador.local.toml`. Resolva conforme [configuração](references/configuracao.md). A configuração é interpretada pelo agente; esta versão não inclui um executor de TOML.
+Leia `config/orquestrador.toml` relativo à raiz do coordenador e, se existir, `config/orquestrador.local.toml`. Resolva conforme [configuração](references/configuracao.md); para seleção, fallback e conferência de separação de famílias, use [`scripts/selecionar-alias.py`](scripts/selecionar-alias.py).
 
 Ondas, status das stories, MRs e pendências são registrados na Central (`orq`) quando ela responde, e à mão quando não: [Central](references/central.md).
 
@@ -21,7 +21,7 @@ Antes de despachar, leia as instruções canônicas do alvo. Recupere decisões 
 
 0. Com `init` como argumento (`/orquestrador init`), conduza o [início guiado](references/inicio.md): projeto, épico opcional e prontidão das US, só com leituras, até a criação da onda.
 1. Confira story, critérios, branch base e dependências; prepare o pacote e o worktree: [despacho](references/despacho.md). Várias stories entregues de uma vez, com autorização declarada, formam uma [onda](references/ondas.md).
-2. Resolva um alias separado para cada papel. Honre escolhas explícitas e preferências persistentes; não pergunte novamente por story. "Despacha" sem par indicado usa o [par padrão](references/despacho.md#par-padrão), sem perguntar.
+2. Resolva um alias separado e de **família distinta** entre quem implementou o delta e quem revisa ([separação de famílias](references/configuracao.md#separação-de-famílias-executor-e-revisor)). Honre escolhas explícitas e preferências persistentes dentro do contrato de famílias; conflito com a barreira de família exige decisão explícita de exceção. "Despacha" sem par indicado usa o [par padrão](references/despacho.md#par-padrão), sem perguntar.
 3. Se houver planejamento independente, ofereça conversa em outro pane: [planejamento](references/planejamento.md).
 4. Lance e acompanhe a rodada: [acompanhamento](references/acompanhamento.md). Lance, avise e consulte workers pelo [`scripts/herdr-workers.sh`](scripts/herdr-workers.sh) (`start`, `prompt`, `estado`; sempre JSON), não por comando montado na hora. Leia a skill `herdr` antes de controlar panes; sem ambiente Herdr ativo, informe a limitação.
 5. Após devolução válida, lance revisão independente e conduza correções: [revisão](references/revisao.md).
@@ -71,3 +71,4 @@ Roda-se a partir do diretório da skill; os testes ficam em `scripts/tests/` (ba
 | `scripts/herdr-workers.sh prompt <agente> <texto>` | Sim: envia o prompt, uma vez | Entrega o prompt e trata o timeout do `--wait` com o agente `working` como entrega |
 | `scripts/espera-pendencia-registrada.sh <pasta da US>/pendencias <slug> [limite_s]` | Sim: move `.<slug>.md.tmp` para `<slug>.md` | Abre a pendência pelo arquivo e espera o daemon registrá-la (`.registrada.json` ou `.erro.txt`) ([acompanhamento](references/acompanhamento.md#abrir-a-pendência-pelo-arquivo)) |
 | `scripts/vigia-agy.sh <agente>=<relatório> --log <arquivo> [--build-slot <caminho>] [--raiz <dir>] [--escrita <dir>] [--identidade <dir>]` | Sim: responde "uma vez" (`Enter`) no pane do worker `agy` | Vigia de aprovações do worker `agy`, em background no lugar da `espera-onda.sh`: aprova só o que o `vigia_agy_classificar.py` (lista fechada por palavra) aprova, para com `decisao` no resto e registra cada resposta no log ([agy](references/harnesses/agy.md#aprovações-do-coordenador)); `--classificar '<comando>'` só classifica |
+| `scripts/selecionar-alias.py --config <toml> --papel <papel> [--executor-alias …] [--revisor-ativo …] [--indisponivel …] [--modelo-efetivo-pane …]` | Não | Resolve e valida alias por família explícita a partir do TOML: separa famílias de executor e revisor (inclusive no fallback, retomada e correção), registra descartes e `reavaliar_em`, barra conflito com escolha avulsa e confere o modelo efetivo do pane ([separação de famílias](references/configuracao.md#separação-de-famílias-executor-e-revisor)) |
