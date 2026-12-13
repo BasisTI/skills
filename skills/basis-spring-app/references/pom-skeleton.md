@@ -1,6 +1,6 @@
 # pom.xml: skeleton multi-módulo Basis
 
-Template padrão pra um app Basis com Maven multi-módulo, Spring Boot 4.x, Modulith, Jib pra imagens, frontend-maven-plugin opcional.
+Template padrão pra um app Basis com Maven multi-módulo, Spring Boot 4.2, Modulith, Jib pra imagens, frontend-maven-plugin opcional.
 
 ## Parent pom (raiz do repo)
 
@@ -12,7 +12,7 @@ Template padrão pra um app Basis com Maven multi-módulo, Spring Boot 4.x, Modu
     <parent>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-parent</artifactId>
-        <version>4.0.5</version>
+        <version>4.2.0</version>
         <relativePath/>
     </parent>
 
@@ -29,9 +29,9 @@ Template padrão pra um app Basis com Maven multi-módulo, Spring Boot 4.x, Modu
 
     <properties>
         <java.version>25</java.version>
-        <spring-modulith.version>2.0.5</spring-modulith.version>
-        <spring-cloud.version>2025.1.1</spring-cloud.version>
-        <testcontainers.version>1.21.4</testcontainers.version>
+        <spring-modulith.version>2.2.0</spring-modulith.version>
+        <spring-cloud.version>2026.0.0</spring-cloud.version>
+        <node.version>v24.14.0</node.version>   <!-- opcional, se usar frontend-maven-plugin -->
     </properties>
 
     <dependencyManagement>
@@ -54,13 +54,6 @@ Template padrão pra um app Basis com Maven multi-módulo, Spring Boot 4.x, Modu
                 <groupId>br.com.basis</groupId>
                 <artifactId><app>-domain</artifactId>
                 <version>${project.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>org.testcontainers</groupId>
-                <artifactId>testcontainers-bom</artifactId>
-                <version>${testcontainers.version}</version>
-                <type>pom</type>
-                <scope>import</scope>
             </dependency>
         </dependencies>
     </dependencyManagement>
@@ -149,7 +142,7 @@ Stack típico de um app Basis web autenticado:
     <!-- Spring Boot starters -->
     <dependency>
         <groupId>org.springframework.boot</groupId>
-        <artifactId>spring-boot-starter-web</artifactId>
+        <artifactId>spring-boot-starter-webmvc</artifactId>
     </dependency>
     <dependency>
         <groupId>org.springframework.boot</groupId>
@@ -169,7 +162,7 @@ Stack típico de um app Basis web autenticado:
     </dependency>
     <dependency>
         <groupId>org.springframework.boot</groupId>
-        <artifactId>spring-boot-starter-oauth2-client</artifactId> <!-- Keycloak -->
+        <artifactId>spring-boot-starter-security-oauth2-client</artifactId> <!-- Keycloak -->
     </dependency>
 
     <!-- Modulith -->
@@ -190,6 +183,10 @@ Stack típico de um app Basis web autenticado:
 
     <!-- DB driver + Flyway -->
     <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-flyway</artifactId>
+    </dependency>
+    <dependency>
         <groupId>org.postgresql</groupId>
         <artifactId>postgresql</artifactId>
         <scope>runtime</scope>
@@ -199,7 +196,7 @@ Stack típico de um app Basis web autenticado:
         <artifactId>flyway-database-postgresql</artifactId>
     </dependency>
 
-    <!-- Tests -->
+    <!-- Tests (Testcontainers 2.x gerenciado pelo BOM do Spring Boot 4.2) -->
     <dependency>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-test</artifactId>
@@ -212,12 +209,12 @@ Stack típico de um app Basis web autenticado:
     </dependency>
     <dependency>
         <groupId>org.testcontainers</groupId>
-        <artifactId>postgresql</artifactId>
+        <artifactId>testcontainers-postgresql</artifactId>
         <scope>test</scope>
     </dependency>
     <dependency>
         <groupId>org.testcontainers</groupId>
-        <artifactId>rabbitmq</artifactId>
+        <artifactId>testcontainers-rabbitmq</artifactId>
         <scope>test</scope>
     </dependency>
 </dependencies>

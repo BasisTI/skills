@@ -44,7 +44,7 @@ Resolvido automaticamente pelo `BasicErrorController` para qualquer status não 
 
             <div class="divider my-4"></div>
 
-            <div class="text-[10px] font-mono opacity-50 bg-base-200 p-2 rounded-lg w-full break-all text-left">
+            <div class="text-[10px] font-mono text-base-content/70 bg-base-200 p-2 rounded-lg w-full break-all text-left">
                 <div th:if="${traceId != null and !#strings.isEmpty(traceId)}">
                     <span th:text="#{erro.trace.rotulo}">Trace ID</span>: <span th:text="${traceId}">N/A</span>
                 </div>
