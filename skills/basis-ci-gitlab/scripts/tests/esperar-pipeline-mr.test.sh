@@ -519,6 +519,58 @@ printf '[%s]\n' "$(job_obj 1356 check-quality success)" > "$TMP/f/jobs.json"
 printf 'Running with gitlab-runner\nSonarQube 10.6.0\nApache Maven 3.9.11\nTests run: 0, Failures: 0\nJob succeeded\n' > "$TMP/f/trace.1356.txt"
 MAXF=1 caso trace-nome-ferramenta-e-zero-testes-nao-e-evidencia 5 "sem evidência de análise além do rodapé do runner" 10 0
 
+# 11j3. Regressão B2 (R2): 0 targets, análise ignorada + BUILD SUCCESS, análise ignorada + OK SonarQube -> saída 5;
+# resumo Maven com Skipped: 0 -> saída 0!
+limpa
+mr_json "$SHA_A" 1147 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1357 check-quality success)" > "$TMP/f/jobs.json"
+printf 'Running with gitlab-runner\n0 target(s) analisado(s)\nJob succeeded\n' > "$TMP/f/trace.1357.txt"
+MAXF=1 caso trace-zero-targets-nao-e-evidencia 5 "sem evidência de análise além do rodapé do runner" 10 0
+
+limpa
+mr_json "$SHA_A" 1148 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1358 check-quality success)" > "$TMP/f/jobs.json"
+printf 'Running with gitlab-runner\nAnálise ignorada por configuração\n[INFO] BUILD SUCCESS\nJob succeeded\n' > "$TMP/f/trace.1358.txt"
+MAXF=1 caso trace-analise-ignorada-com-build-success 5 "sem evidência de análise além do rodapé do runner" 10 0
+
+limpa
+mr_json "$SHA_A" 1149 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1359 check-quality success)" > "$TMP/f/jobs.json"
+printf 'Running with gitlab-runner\nAnálise ignorada\nOK SonarQube\nJob succeeded\n' > "$TMP/f/trace.1359.txt"
+MAXF=1 caso trace-analise-ignorada-com-ok-sonarqube 5 "sem evidência de análise além do rodapé do runner" 10 0
+
+limpa
+mr_json "$SHA_A" 1150 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1360 check-quality success)" > "$TMP/f/jobs.json"
+printf 'Running with gitlab-runner\nTests run: 3, Failures: 0, Errors: 0, Skipped: 0\nJob succeeded\n' > "$TMP/f/trace.1360.txt"
+caso trace-maven-skipped-zero-aceito 0 "pipeline 1150 sha $SHA_A status success check-quality success" 10 0
+
+# 11j4. Regressão B3 (R2): retry verde de check-quality (1361 -> 1362 sem análise) após trace -> descarta 1361 e sai 4!
+limpa
+mr_json "$SHA_A" 1151 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1361 check-quality success)" > "$TMP/f/jobs.1.json"
+printf '[%s,%s]\n' "$(job_obj 1361 check-quality success false "" true)" "$(job_obj 1362 check-quality success)" > "$TMP/f/jobs.json"
+trace_ok trace.1361.txt
+printf 'Running with gitlab-runner\nNenhuma mudança detectada\nJob succeeded\n' > "$TMP/f/trace.1362.txt"
+caso retry-check-quality-apos-trace-reavalia 4 "Nenhuma mudança detectada" 10 10
+
+# 11j5. Regressão S1 (R2): confirmação parcial (sem allow_failure) ou reclassificada para transitória -> 0 sinais!
+limpa
+SINAIS_S1A="$TMP/f/sinais-s1a.ndjson"
+mr_json "$SHA_A" 1152 "$SHA_A" running
+printf '[%s]\n' "$(job_obj 1371 unit failed false script_failure)" > "$TMP/f/jobs.1.json"
+printf '[{"id":1371,"name":"unit","status":"failed"}]\n' > "$TMP/f/jobs.2.json"
+MAXF=1 caso confirmacao-parcial-sem-allow-failure 5 "confirmação de jobs da pipeline #1152" --sinais "$SINAIS_S1A" 10 5
+verifica confirmacao-parcial-zero-sinais bash -c '[ ! -s "'"$SINAIS_S1A"'" ]'
+
+limpa
+SINAIS_S1B="$TMP/f/sinais-s1b.ndjson"
+mr_json "$SHA_A" 1153 "$SHA_A" failed
+printf '[%s]\n' "$(job_obj 1372 unit failed false script_failure)" > "$TMP/f/jobs.1.json"
+printf '[%s]\n' "$(job_obj 1372 unit failed false runner_system_failure)" > "$TMP/f/jobs.json"
+caso confirmacao-reclassificada-transitoria 1 "reclassificado (runner_system_failure)" --sinais "$SINAIS_S1B" 10 5
+verifica confirmacao-reclassificada-zero-sinais bash -c '[ ! -s "'"$SINAIS_S1B"'" ]'
+
 # 11k. Log longo com evidência de análise efetiva -> saída 0 (sem SIGPIPE)
 limpa
 mr_json "$SHA_A" 1141 "$SHA_A" success

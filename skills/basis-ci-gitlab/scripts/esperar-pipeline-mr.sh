@@ -239,7 +239,8 @@ ler_jobs_pipeline() {
         | if all(type == "object"
                  and (.id | type == "number")
                  and (.name | type == "string" and length > 0)
-                 and (.status | type == "string" and length > 0))
+                 and (.status | type == "string" and length > 0)
+                 and (.allow_failure | type == "boolean"))
           then .
           else error("job-incompleto")
           end
@@ -357,19 +358,30 @@ emitir_sinal() {
   fi
 }
 
-# Verifica se o trace contém evidência positiva de resultado de análise além do rodapé do runner
-# nos templates suportados, descartando comandos ecoados (inclusive com ANSI), logs negativos e
-# mero nome/presença de ferramenta.
+# Verifica se o trace contém evidência positiva específica de resultado de análise além do rodapé
+# do runner nos templates suportados, descartando comandos ecoados (inclusive com ANSI), logs
+# explícitos de análise ignorada/desabilitada, contagem zero e mero nome/presença de ferramenta.
 trace_tem_evidencia_analise() {
   local texto="$1"
-  local filtrado
-  filtrado=$(
+  local uteis filtrado
+  uteis=$(
     sed -E $'s/\x1b\\[[0-9;?]*[ -\\/]*[@-~]//g; s/\r$//' <<<"$texto" \
       | grep -Eiv '^[[:space:]]*($|\$[[:space:]]|\+[[:space:]]|running with gitlab-runner|preparing the .*executor|preparing environment|getting source from git|executing "step_script"|restoring cache|saving cache|uploading artifacts|cleaning up project directory|job succeeded|section_start:|section_end:|using docker executor|pulling docker image|authenticated with image registry|skipping git submodules|checking out [0-9a-f]+|fetching changes)' \
-      | grep -Eiv '(desativad[oa]|desabilitad[oa]|disabled|skipped|puland[oa]|ignorand[oa]|sem[[:space:]]+an[aá]lise|not[[:space:]]+configured|n[aã]o[[:space:]]+configurad[oa]|no[[:space:]]+tests|nenhum[[:space:]]+teste|\b0[[:space:]]+tests?[[:space:]]+run\b|tests[[:space:]]+run:[[:space:]]*0\b)' \
       || true
   )
-  [ -n "$filtrado" ] && grep -Eiq '(analisando[[:space:]]+target\b|target\(s\)[[:space:]]+analisado|targets?[[:space:]]+analisados?|check-quality:[[:space:]]*(ok|aprovad[oa]|conclu[ií]d[oa]|passed)\b|analysis[[:space:]]+successful|quality[[:space:]]+gate([[:space:]]+status)?[[:space:]]*[:=]?[[:space:]]*(ok|passed|aprovad[oa])\b|info:[[:space:]]*analysis[[:space:]]+total[[:space:]]+time|build[[:space:]]+success(ful)?\b|tests[[:space:]]+run:[[:space:]]*[1-9][0-9]*|test[[:space:]]+suites:[[:space:]]*[1-9][0-9]*[[:space:]]+passed|\b[1-9][0-9]*[[:space:]]+passed\b|^---[[:space:]]*pass:|^ok[[:space:]]+[^[:space:]]+)' <<<"$filtrado"
+  [ -n "$uteis" ] || return 1
+  if grep -Eiq '(\b0[[:space:]]+target(\(s\)|s)?[[:space:]]+analisad|\ban[aá]lise[[:space:]]+(ignorada|desabilitada|desativada|pulada|skip)|\bsonar(qube)?[[:space:]]+(desativad[oa]|desabilitad[oa]|ignorad[oa]|skipped|disabled)|\bquality[[:space:]]+gate([[:space:]]+status)?[[:space:]]*[:=]?[[:space:]]*(skipped|disabled|desativad[oa]|desabilitad[oa])|\bcheck-quality[[:space:]]+(ignorad[oa]|desabilitad[oa]|desativad[oa]|skipped|disabled)|\bsem[[:space:]]+an[aá]lise\b)' <<<"$uteis"; then
+    return 1
+  fi
+  filtrado=$(
+    grep -Eiv '(desativad[oa]|desabilitad[oa]|disabled|ignorad[oa]|puland[oa]|not[[:space:]]+configured|n[aã]o[[:space:]]+configurad[oa]|no[[:space:]]+tests|nenhum[[:space:]]+teste|\b0[[:space:]]+tests?[[:space:]]+run\b|tests[[:space:]]+run:[[:space:]]*0\b|\banalysis[[:space:]]+skipped\b)' <<<"$uteis" \
+      || true
+  )
+  [ -n "$filtrado" ] || return 1
+  if grep -Eiq '(analisando[[:space:]]+target[[:space:]]+[^[:space:]]+|\b[1-9][0-9]*[[:space:]]+target(\(s\)|s)?[[:space:]]+analisad[oa]s?\b|check-quality:[[:space:]]*(ok|aprovad[oa]|conclu[ií]d[oa]|passed)\b|analysis[[:space:]]+successful|info:[[:space:]]*analysis[[:space:]]+total[[:space:]]+time:|quality[[:space:]]+gate([[:space:]]+status)?[[:space:]]*[:=][[:space:]]*(ok|passed|aprovad[oa])\b|tests[[:space:]]+run:[[:space:]]*[1-9][0-9]*|test[[:space:]]+suites:[[:space:]]*[1-9][0-9]*[[:space:]]+passed|\b[1-9][0-9]*[[:space:]]+passed\b)' <<<"$filtrado"; then
+    return 0
+  fi
+  grep -Eq '^(---[[:space:]]*PASS:[[:space:]]+|ok[[:space:]]+[^[:space:]]+[[:space:]]+([0-9]+\.[0-9]+s|\(cached\)))' <<<"$filtrado"
 }
 
 # Avalia tentativas ativas de jobs e emite sinais novos de falha obrigatória.
@@ -391,6 +403,7 @@ avaliar_falhas_obrigatorias() {
     [ "$jstatus" = "failed" ] || continue
     [ "$jallow" = "false" ] || continue
     [ "$jretried" = "false" ] || continue
+    [ -n "$jreason" ] || continue
     job_na_lista_obrigatoria "$jname" || continue
 
     local chave="${proj}|${pid}|${jname}|${jtent}|${head}"
@@ -439,18 +452,19 @@ avaliar_falhas_obrigatorias() {
     local ativas_conf
     ativas_conf=$(resumir_tentativas_ativas "$JOBS_JSON")
 
-    local item chave jname jid jtent jstatus jreason jurl
+    local item chave jname jid jtent jstatus jreason jurl jreason_conf
     for item in "${candidatas[@]}"; do
       IFS=$'\x1f' read -r chave jname jid jtent jstatus jreason jurl <<<"$item"
-      if ! jq -e --arg nome "$jname" --argjson id "$jid" '
-        any(.[]; .name == $nome and .id == $id and .status == "failed" and ((.allow_failure // false) == false) and ((.retried // false) == false))
-      ' <<<"$ativas_conf" >/dev/null 2>&1; then
-        printf '%s  job %s (id %s) substituído ou alterado antes do envio; descartando sinal obsoleto\n' \
-          "$(date +%H:%M:%S)" "$jname" "$jid"
+      jreason_conf=$(jq -r --arg nome "$jname" --argjson id "$jid" '
+        [.[] | select(.name == $nome and .id == $id and .status == "failed" and (.allow_failure == false) and ((.retried // false) == false))][0].failure_reason // ""
+      ' <<<"$ativas_conf" 2>/dev/null || true)
+      if [ -z "$jreason_conf" ] || falha_transitoria "$jreason_conf"; then
+        printf '%s  job %s (id %s) substituído, alterado ou reclassificado (%s) antes do envio; descartando sinal obsoleto\n' \
+          "$(date +%H:%M:%S)" "$jname" "$jid" "${jreason_conf:-indeterminado}"
         continue
       fi
       SINAIS_EMITIDOS["$chave"]=1
-      emitir_sinal "$jname" "$jid" "$jtent" "$jstatus" "$jreason" "$jurl"
+      emitir_sinal "$jname" "$jid" "$jtent" "$jstatus" "$jreason_conf" "$jurl"
     done
   fi
   return 0
@@ -545,14 +559,24 @@ while :; do
                   elif [ "$rc_rev" -eq 1 ]; then
                     falhas_leitura=0
                     printf '%s  head ou pipeline mudou durante a leitura; descartando aceite da leitura anterior\n' "$(date +%H:%M:%S)"
+                  elif ! ler_jobs_pipeline "$pid"; then
+                    registrar_falha_leitura "confirmação de jobs da pipeline #$pid antes do aceite" "$JOBS_RAW"
                   else
-                    falhas_leitura=0
-                    printf 'pipeline %s sha %s status %s check-quality %s %s\n' "$pid" "$head" "$pstatus" "$cq" "$purl"
-                    if [[ "$trace_raw" == *"Nenhuma mudança detectada"* ]]; then
-                      printf 'check-quality sem análise: "Nenhuma mudança detectada" (nenhum target tocado)\n'
-                      exit 4
+                    ativas_aceite=$(resumir_tentativas_ativas "$JOBS_JSON")
+                    obrig_pend_conf=$(jq '[.[] | select(.allow_failure == false and (.retried // false) == false and (.status == "running" or .status == "pending" or .status == "created" or .status == "waiting_for_resource" or .status == "preparing" or .status == "scheduled"))] | length' <<<"$ativas_aceite")
+                    obrig_inv_conf=$(jq '[.[] | select(.allow_failure == false and (.retried // false) == false and (.status != "success" and .status != "skipped" and .status != "manual" and .status != "running" and .status != "pending" and .status != "created" and .status != "waiting_for_resource" and .status != "preparing" and .status != "scheduled"))] | length' <<<"$ativas_aceite")
+                    if [ "$obrig_pend_conf" -gt 0 ] || [ "$obrig_inv_conf" -gt 0 ] || ! jq -e --argjson id "$cq_id" 'any(.[]; .name == "check-quality" and .id == $id and .status == "success" and ((.retried // false) == false))' <<<"$ativas_aceite" >/dev/null 2>&1; then
+                      falhas_leitura=0
+                      printf '%s  tentativa ativa de check-quality ou jobs obrigatórios mudaram após leitura do trace; descartando aceite anterior\n' "$(date +%H:%M:%S)"
+                    else
+                      falhas_leitura=0
+                      printf 'pipeline %s sha %s status %s check-quality %s %s\n' "$pid" "$head" "$pstatus" "$cq" "$purl"
+                      if [[ "$trace_raw" == *"Nenhuma mudança detectada"* ]]; then
+                        printf 'check-quality sem análise: "Nenhuma mudança detectada" (nenhum target tocado)\n'
+                        exit 4
+                      fi
+                      exit 0
                     fi
-                    exit 0
                   fi
                 fi
               else
