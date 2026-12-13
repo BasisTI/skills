@@ -73,8 +73,10 @@ correção no SHA novo — nunca o executor.
 ## 3. Os dois desfechos
 
 **Aprovada** — nenhum achado `Bloqueante` nem `Sério`, e a pipeline do SHA revisado aceita
-([`ciclo-da-mr.md`](ciclo-da-mr.md#2-vincular-a-pipeline-ao-sha-revisado)) — a TG-247 foi
-aprovada com o CI vermelho. Com a pré-condição cumprida, o Draft sai
+([`ciclo-da-mr.md`](ciclo-da-mr.md#2-vincular-a-pipeline-ao-sha-revisado)) — diagnóstico
+antecipado de falha nunca antecipa aceite, e antes do merge revalidam-se head, origem da
+pipeline (`merge_request_event`), pipeline completa, `check-quality` efetivo, Sonar, revisão e
+discussões (a TG-247 foi aprovada com o CI vermelho). Com a pré-condição cumprida, o Draft sai
 (`glab mr update <mr> --ready`) e nunca antes da aprovação: é o sinal de que a MR pode ser mesclada. Quem o tira e em que condição está em
 [Pronta não convive com Draft](#pronta-não-convive-com-draft). A story
 segue em `In progress`, e a MR aguarda o merge, que segue
