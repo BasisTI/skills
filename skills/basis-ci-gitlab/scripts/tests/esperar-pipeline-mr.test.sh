@@ -465,6 +465,81 @@ caso reinicio-primeira-execucao 1 "pipeline 1120 sha $SHA_A status failed check-
 caso reinicio-segunda-execucao 1 "pipeline 1120 sha $SHA_A status failed check-quality failed" --sinais "$SINAIS_REINICIO" 10 0
 verifica reinicio-sem-duplicar-ndjson bash -c '[ "$(wc -l < "'"$SINAIS_REINICIO"'")" -eq 1 ]'
 
+# 11h. Ressalva #96 (orq #143): erro HTTP permanente (403) na 2ª consulta de jobs é conservado e sai 5 na 1ª rodada
+limpa
+SINAIS_ERR2="$TMP/f/sinais-err2.ndjson"
+mr_json "$SHA_A" 1130 "$SHA_A" running
+printf '[%s]\n' "$(job_obj 1341 check-quality failed false script_failure)" > "$TMP/f/jobs.1.json"
+printf 'glab: 403 Forbidden (HTTP 403) ao confirmar jobs\n' > "$TMP/f/jobs.2.erro"
+caso segunda-consulta-jobs-preserva-http-403 5 "HTTP 403" --sinais "$SINAIS_ERR2" 10 60
+verifica segunda-consulta-jobs-contexto grep -q "confirmação de jobs da pipeline #1130" "$TMP/saida"
+verifica segunda-consulta-jobs-zero-sinais bash -c '[ ! -s "'"$SINAIS_ERR2"'" ]'
+
+# 11i. Ressalva #96 (orq #143): erro HTTP transitório (500) na 2ª consulta de jobs é conservado no log e recupera
+limpa
+SINAIS_ERR500="$TMP/f/sinais-err500.ndjson"
+mr_json "$SHA_A" 1131 "$SHA_A" running merge_request_event mr.1.json
+mr_json "$SHA_A" 1131 "$SHA_A" running merge_request_event mr.2.json
+mr_json "$SHA_A" 1131 "$SHA_A" failed  merge_request_event mr.json
+printf '[%s]\n' "$(job_obj 1342 check-quality failed false script_failure)" > "$TMP/f/jobs.1.json"
+printf 'HTTP 500 Internal Server Error na confirmacao\n' > "$TMP/f/jobs.2.erro"
+printf '[%s]\n' "$(job_obj 1342 check-quality failed false script_failure)" > "$TMP/f/jobs.json"
+caso segunda-consulta-jobs-preserva-http-500-e-recupera 1 "HTTP 500 Internal Server Error na confirmacao" --sinais "$SINAIS_ERR500" 10 15
+verifica segunda-consulta-jobs-500-emite-um-sinal bash -c '[ "$(wc -l < "'"$SINAIS_ERR500"'")" -eq 1 ]'
+
+# 11j. Ressalva #96 (orq #143): trace só com rodapé do runner sem evidência de análise -> falha fechada (saída 5)
+limpa
+mr_json "$SHA_A" 1140 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1351 check-quality success)" > "$TMP/f/jobs.json"
+printf 'Running with gitlab-runner 17.5.0\nPreparing the docker executor\nGetting source from Git repository\nExecuting "step_script" stage\nCleaning up project directory and file based variables\nJob succeeded\n' > "$TMP/f/trace.1351.txt"
+MAXF=1 caso trace-so-rodape-runner-sem-evidencia 5 "sem evidência de análise além do rodapé do runner" 10 0
+
+# 11j2. Regressão: comando ecoado (com e sem ANSI), análise desabilitada e mero nome de ferramenta NÃO são evidência
+limpa
+mr_json "$SHA_A" 1143 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1353 check-quality success)" > "$TMP/f/jobs.json"
+printf 'Running with gitlab-runner\n$ dagger call -m github.com/BasisTI/daggerverse/orchestrator@3.15.0 check-quality --base-branch origin/develop\nJob succeeded\n' > "$TMP/f/trace.1353.txt"
+MAXF=1 caso trace-comando-ecoado-nao-e-evidencia 5 "sem evidência de análise além do rodapé do runner" 10 0
+
+limpa
+mr_json "$SHA_A" 1144 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1354 check-quality success)" > "$TMP/f/jobs.json"
+printf 'Running with gitlab-runner\n\033[32;1m$ dagger --progress plain call check-quality --commit-sha abc\033[0;m\nJob succeeded\n' > "$TMP/f/trace.1354.txt"
+MAXF=1 caso trace-comando-ansi-nao-e-evidencia 5 "sem evidência de análise além do rodapé do runner" 10 0
+
+limpa
+mr_json "$SHA_A" 1145 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1355 check-quality success)" > "$TMP/f/jobs.json"
+printf 'Running with gitlab-runner\nSonarQube desativado\nJob succeeded\n' > "$TMP/f/trace.1355.txt"
+MAXF=1 caso trace-sonar-desativado-nao-e-evidencia 5 "sem evidência de análise além do rodapé do runner" 10 0
+
+limpa
+mr_json "$SHA_A" 1146 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1356 check-quality success)" > "$TMP/f/jobs.json"
+printf 'Running with gitlab-runner\nSonarQube 10.6.0\nApache Maven 3.9.11\nTests run: 0, Failures: 0\nJob succeeded\n' > "$TMP/f/trace.1356.txt"
+MAXF=1 caso trace-nome-ferramenta-e-zero-testes-nao-e-evidencia 5 "sem evidência de análise além do rodapé do runner" 10 0
+
+# 11k. Log longo com evidência de análise efetiva -> saída 0 (sem SIGPIPE)
+limpa
+mr_json "$SHA_A" 1141 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1352 check-quality success)" > "$TMP/f/jobs.json"
+{
+  printf 'Running with gitlab-runner\nAnalisando target app\n'
+  printf 'linha de compilacao ok\n%.0s' {1..20000}
+  printf 'Job succeeded\n'
+} > "$TMP/f/trace.1352.txt"
+caso trace-longo-com-analise 0 "pipeline 1141 sha $SHA_A status success check-quality success" 10 0
+
+# 11l. Pipeline external_pull_request_event nunca aceita; erro HTTP 401/403 de acesso sai 5 na 1ª tentativa
+limpa
+mr_json "$SHA_A" 1142 "$SHA_A" success external_pull_request_event
+caso pipeline-external-pr-event 3 "origem externa (external_pull_request_event)" 10 2
+
+limpa
+printf 'glab: 401 Unauthorized (HTTP 401)\n' > "$TMP/f/mr.erro"
+caso mr-erro-acesso-401 5 "HTTP 401" 10 60
+verifica mr-erro-acesso-401-uma-leitura bash -c '[ "$(wc -l < "'"$TMP/f/chamadas.txt"'")" -eq 1 ]'
+
 # 12. Filtro --jobs-obrigatorios
 limpa
 SINAIS="$TMP/f/sinais-filtro.ndjson"

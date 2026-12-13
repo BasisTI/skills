@@ -357,12 +357,29 @@ emitir_sinal() {
   fi
 }
 
+# Verifica se o trace contém evidência positiva de resultado de análise além do rodapé do runner
+# nos templates suportados, descartando comandos ecoados (inclusive com ANSI), logs negativos e
+# mero nome/presença de ferramenta.
+trace_tem_evidencia_analise() {
+  local texto="$1"
+  local filtrado
+  filtrado=$(
+    sed -E $'s/\x1b\\[[0-9;?]*[ -\\/]*[@-~]//g; s/\r$//' <<<"$texto" \
+      | grep -Eiv '^[[:space:]]*($|\$[[:space:]]|\+[[:space:]]|running with gitlab-runner|preparing the .*executor|preparing environment|getting source from git|executing "step_script"|restoring cache|saving cache|uploading artifacts|cleaning up project directory|job succeeded|section_start:|section_end:|using docker executor|pulling docker image|authenticated with image registry|skipping git submodules|checking out [0-9a-f]+|fetching changes)' \
+      | grep -Eiv '(desativad[oa]|desabilitad[oa]|disabled|skipped|puland[oa]|ignorand[oa]|sem[[:space:]]+an[aá]lise|not[[:space:]]+configured|n[aã]o[[:space:]]+configurad[oa]|no[[:space:]]+tests|nenhum[[:space:]]+teste|\b0[[:space:]]+tests?[[:space:]]+run\b|tests[[:space:]]+run:[[:space:]]*0\b)' \
+      || true
+  )
+  [ -n "$filtrado" ] && grep -Eiq '(analisando[[:space:]]+target\b|target\(s\)[[:space:]]+analisado|targets?[[:space:]]+analisados?|check-quality:[[:space:]]*(ok|aprovad[oa]|conclu[ií]d[oa]|passed)\b|analysis[[:space:]]+successful|quality[[:space:]]+gate([[:space:]]+status)?[[:space:]]*[:=]?[[:space:]]*(ok|passed|aprovad[oa])\b|info:[[:space:]]*analysis[[:space:]]+total[[:space:]]+time|build[[:space:]]+success(ful)?\b|tests[[:space:]]+run:[[:space:]]*[1-9][0-9]*|test[[:space:]]+suites:[[:space:]]*[1-9][0-9]*[[:space:]]+passed|\b[1-9][0-9]*[[:space:]]+passed\b|^---[[:space:]]*pass:|^ok[[:space:]]+[^[:space:]]+)' <<<"$filtrado"
+}
+
 # Avalia tentativas ativas de jobs e emite sinais novos de falha obrigatória.
 # Retorna:
 #   0 = ok
 #   1 = MR mudou durante revalidação (chamador deve descartar snapshot e continuar laço)
-#   2 = falha ao revalidar MR (chamador trata como evidência inconclusiva)
+#   2 = falha ao revalidar MR ou na segunda consulta de jobs (detalhe em ULTIMO_ERRO_CTX / ULTIMO_ERRO_RAW)
 avaliar_falhas_obrigatorias() {
+  ULTIMO_ERRO_CTX=""
+  ULTIMO_ERRO_RAW=""
   local ativas="$1"
   local candidatas=()
   local linha
@@ -407,11 +424,16 @@ avaliar_falhas_obrigatorias() {
       printf '%s  head, pipeline ou status mudou durante a leitura dos jobs; descartando sinais da leitura anterior\n' "$(date +%H:%M:%S)"
       return 1
     elif [ "$rc" -eq 2 ]; then
+      ULTIMO_ERRO_CTX="revalidação da MR !$MR"
+      ULTIMO_ERRO_RAW="$MR_RAW"
       return 2
     fi
 
     # Confirma que cada job candidato segue sendo a tentativa ativa (sem retry superando o ID).
+    # Se esta segunda consulta falhar, conserva o erro HTTP real dela (JOBS_RAW), sem mascarar com MR_RAW.
     if ! ler_jobs_pipeline "$pid"; then
+      ULTIMO_ERRO_CTX="confirmação de jobs da pipeline #$pid"
+      ULTIMO_ERRO_RAW="$JOBS_RAW"
       return 2
     fi
     local ativas_conf
@@ -513,6 +535,8 @@ while :; do
                   registrar_falha_leitura "erro ao ler trace de check-quality #$cq_id" "$trace_raw"
                 elif [[ "$trace_raw" != *"Nenhuma mudança detectada"* ]] && [[ "$trace_raw" != *"Job succeeded"* ]]; then
                   registrar_falha_leitura "trace de check-quality #$cq_id incompleto (sem conclusão Job succeeded)" "$trace_raw"
+                elif [[ "$trace_raw" != *"Nenhuma mudança detectada"* ]] && ! trace_tem_evidencia_analise "$trace_raw"; then
+                  registrar_falha_leitura "trace de check-quality #$cq_id sem evidência de análise além do rodapé do runner" "$trace_raw"
                 else
                   rc_rev=0
                   revalidar_mr "aceite" || rc_rev=$?
@@ -551,7 +575,7 @@ while :; do
             rc_ev=0
             avaliar_falhas_obrigatorias "$ativas" || rc_ev=$?
             if [ "$rc_ev" -eq 2 ]; then
-              registrar_falha_leitura "revalidação da MR !$MR" "$MR_RAW"
+              registrar_falha_leitura "${ULTIMO_ERRO_CTX:-revalidação da MR !$MR}" "${ULTIMO_ERRO_RAW:-$MR_RAW}"
             elif [ "$rc_ev" -eq 1 ]; then
               falhas_leitura=0
             else
@@ -575,7 +599,7 @@ while :; do
             rc_ev=0
             avaliar_falhas_obrigatorias "$ativas" || rc_ev=$?
             if [ "$rc_ev" -eq 2 ]; then
-              registrar_falha_leitura "revalidação da MR !$MR durante observação" "$MR_RAW"
+              registrar_falha_leitura "${ULTIMO_ERRO_CTX:-revalidação da MR !$MR durante observação}" "${ULTIMO_ERRO_RAW:-$MR_RAW}"
             else
               falhas_leitura=0
             fi
