@@ -37,17 +37,46 @@ from typing import Any
 
 FAMILIAS_CONHECIDAS = frozenset({"gemini", "gpt", "claude", "deepseek", "glm"})
 
-# Mapeamento canônico de identificadores de modelo -> família.
-# Ordem específica para evitar falso positivo em substrings.
+# Mapeamento canônico de identificadores completos de modelo -> família.
+# Aceita prefixo opcional de provedor (ex.: openai/, anthropic/, google/,
+# deepseek/, z-ai/, zhipu/, openrouter/<provedor>/), mas exige o padrão
+# completo do modelo para rejeitar identificadores inventados ou desconhecidos.
 PADROES_MODELO_FAMILIA: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"(^|[-_/])neon($|[-_/.0-9])", re.IGNORECASE), "gemini"),
-    (re.compile(r"(^|[-_/])sol($|[-_/.0-9])", re.IGNORECASE), "gpt"),
-    (re.compile(r"(^|[-_/])astra($|[-_/.0-9])", re.IGNORECASE), "gpt"),
-    (re.compile(r"(^|[-_/])fable($|[-_/.0-9])", re.IGNORECASE), "claude"),
-    (re.compile(r"(^|[-_/])sonnet($|[-_/.0-9])", re.IGNORECASE), "claude"),
-    (re.compile(r"(^|[-_/])opus($|[-_/.0-9])", re.IGNORECASE), "claude"),
-    (re.compile(r"(^|[-_/])deepseek($|[-_/.0-9])", re.IGNORECASE), "deepseek"),
-    (re.compile(r"(^|[-_/])glm($|[-_/.0-9])", re.IGNORECASE), "glm"),
+    (
+        re.compile(
+            r"^(?:(?:openrouter/)?google/)?gemini-[0-9]+(?:\.[0-9]+)?-neon(?:-(?:low|medium|high|xhigh))?$",
+            re.IGNORECASE,
+        ),
+        "gemini",
+    ),
+    (
+        re.compile(
+            r"^(?:(?:openrouter/)?openai/)?gpt-[0-9]+(?:\.[0-9]+)?-(?:sol|astra)(?:-(?:low|medium|high|xhigh))?$",
+            re.IGNORECASE,
+        ),
+        "gpt",
+    ),
+    (
+        re.compile(
+            r"^(?:(?:openrouter/)?anthropic/)?claude-(?:fable|sonnet|opus)-[0-9]+(?:[.-][0-9]+)*(?:-[0-9]{8})?$",
+            re.IGNORECASE,
+        ),
+        "claude",
+    ),
+    (
+        re.compile(
+            r"^(?:(?:openrouter/)?deepseek/)?deepseek-(?:r[0-9]+|v[0-9]+(?:\.[0-9]+)?|chat|reasoner|coder)(?:-[a-z0-9.]+)?$",
+            re.IGNORECASE,
+        ),
+        "deepseek",
+    ),
+    (
+        re.compile(
+            r"^(?:(?:openrouter/)?(?:zhipu|z-ai|zai)/)?glm-[0-9]+(?:\.[0-9]+)?(?:-[a-z0-9.]+)?$",
+            re.IGNORECASE,
+        ),
+        "glm",
+    ),
 )
 
 
@@ -131,8 +160,8 @@ def parse_cotas_esgotadas(itens: list[str]) -> dict[str, str | None]:
     return mapa
 
 
-def cota_ainda_esgotada(reavaliar_em: str | None, agora: datetime | None) -> bool:
-    if agora is None or not reavaliar_em:
+def cota_ainda_esgotada(reavaliar_em: str | None, agora: datetime) -> bool:
+    if not reavaliar_em:
         return True
     dt_reav = parse_timestamp(reavaliar_em)
     if dt_reav is None:
@@ -204,21 +233,22 @@ def resolver_familia_executor(
     """Resolve e valida a família de quem implementou o delta."""
     familias: list[str] = []
 
-    if executor_alias:
-        if executor_alias not in aliases:
+    if executor_alias is not None:
+        alias_limpo = executor_alias.strip()
+        if not alias_limpo or alias_limpo not in aliases:
             return None, f"executor_alias_inexistente:{executor_alias}"
-        info, erro = validar_alias(executor_alias, aliases[executor_alias])
+        info, erro = validar_alias(alias_limpo, aliases[alias_limpo])
         if erro or info is None:
             return None, f"executor_invalido:{erro}"
         familias.append(info["familia"])
 
-    if executor_modelo:
+    if executor_modelo is not None:
         fam_mod = inferir_familia_do_modelo(executor_modelo)
         if fam_mod is None:
             return None, f"executor_modelo_desconhecido:{executor_modelo}"
         familias.append(fam_mod)
 
-    if executor_familia:
+    if executor_familia is not None:
         fam_decl = executor_familia.strip().lower()
         if fam_decl not in FAMILIAS_CONHECIDAS:
             return None, f"executor_familia_desconhecida:{executor_familia}"
@@ -238,11 +268,11 @@ def avaliar_candidato(
     autorizados: set[str] | None,
     indisponiveis: dict[str, dict[str, str | None]],
     cotas_esgotadas: dict[str, str | None],
-    agora: datetime | None,
+    agora: datetime,
     excecao_autorizada: bool = False,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """Avalia um candidato; retorna (info_elegivel, registro_descarte)."""
-    if nome not in aliases:
+    if not nome or nome not in aliases:
         return None, {
             "alias": nome,
             "modelo": None,
@@ -259,6 +289,15 @@ def avaliar_candidato(
             "modelo": str(raw.get("modelo", "")).strip() or None,
             "familia": str(raw.get("familia", "")).strip().lower() or None,
             "motivo": erro,
+            "reavaliar_em": None,
+        }
+
+    if raw.get("disponivel") is False:
+        return None, {
+            "alias": nome,
+            "modelo": info["modelo"],
+            "familia": info["familia"],
+            "motivo": "indisponivel_config",
             "reavaliar_em": None,
         }
 
@@ -427,8 +466,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
-    agora: datetime | None = None
-    if args.agora:
+    if args.agora is not None:
         agora = parse_timestamp(args.agora)
         if agora is None:
             print(
@@ -438,10 +476,12 @@ def main(argv: list[str] | None = None) -> int:
                 )
             )
             return 2
+    else:
+        agora = datetime.now(timezone.utc)
 
     executor_familia: str | None = None
     if args.papel == "revisao" or any(
-        (args.executor_alias, args.executor_modelo, args.executor_familia)
+        x is not None for x in (args.executor_alias, args.executor_modelo, args.executor_familia)
     ):
         executor_familia, erro_exec = resolver_familia_executor(
             aliases,
@@ -488,9 +528,10 @@ def main(argv: list[str] | None = None) -> int:
     excecao_usada = False
 
     # 1. Escolha avulsa explícita: honrada dentro do contrato; conflito exige exceção explícita.
-    if args.escolha_avulsa:
+    if args.escolha_avulsa is not None:
+        escolha_limpa = args.escolha_avulsa.strip()
         info, descarte = avaliar_candidato(
-            args.escolha_avulsa,
+            escolha_limpa,
             aliases,
             executor_familia,
             autorizados,
@@ -511,9 +552,9 @@ def main(argv: list[str] | None = None) -> int:
             descartes.append(descarte)
             alternativas_validas: list[str] = []
             for cand in cadeia:
-                if cand == args.escolha_avulsa:
+                if cand == escolha_limpa:
                     continue
-                alt_info, _ = avaliar_candidato(
+                alt_info, alt_descarte = avaliar_candidato(
                     cand,
                     aliases,
                     executor_familia,
@@ -524,11 +565,11 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 if alt_info is not None:
                     alternativas_validas.append(cand)
-            status_erro = (
-                "conflito_escolha_avulsa"
-                if descarte["motivo"] == "mesma_familia_executor"
-                else "par_invalido"
-            )
+                elif alt_descarte is not None:
+                    descartes.append(alt_descarte)
+            conflitos_decisao = {"mesma_familia_executor", "nao_autorizado_onda"}
+            exige_decisao = descarte["motivo"] in conflitos_decisao
+            status_erro = "conflito_escolha_avulsa" if exige_decisao else "par_invalido"
             print(
                 json.dumps(
                     {
@@ -536,7 +577,7 @@ def main(argv: list[str] | None = None) -> int:
                         "papel": args.papel,
                         "executor_familia": executor_familia,
                         "escolha_avulsa": args.escolha_avulsa,
-                        "exige_decisao_explicita": descarte["motivo"] == "mesma_familia_executor",
+                        "exige_decisao_explicita": exige_decisao,
                         "descartes": descartes,
                         "alternativas_validas": alternativas_validas,
                         "proximo_reavaliar_em": proximo_reavaliar(descartes),
@@ -548,9 +589,18 @@ def main(argv: list[str] | None = None) -> int:
             return 4
 
     # 2. Revisor ativo na story: manter se ainda válido (não reiniciar só porque cota voltou).
-    if escolhido is None and args.revisor_ativo:
+    if escolhido is None and args.revisor_ativo is not None:
+        revisor_ativo_limpo = args.revisor_ativo.strip()
+        if not revisor_ativo_limpo:
+            print(
+                json.dumps(
+                    {"status": "erro_uso", "erro": "--revisor-ativo vazio"},
+                    ensure_ascii=False,
+                )
+            )
+            return 2
         info_ativo, descarte_ativo = avaliar_candidato(
-            args.revisor_ativo,
+            revisor_ativo_limpo,
             aliases,
             executor_familia,
             autorizados,
@@ -588,7 +638,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
         for cand in cadeia:
-            if args.revisor_ativo and cand == args.revisor_ativo:
+            if args.revisor_ativo is not None and cand == args.revisor_ativo.strip():
                 continue
             info, descarte = avaliar_candidato(
                 cand,
@@ -626,7 +676,7 @@ def main(argv: list[str] | None = None) -> int:
         return 3
 
     # 4. Conferência do modelo efetivo do pane antes do envio.
-    if args.modelo_efetivo_pane:
+    if args.modelo_efetivo_pane is not None:
         erro_pane = conferir_modelo_pane(
             escolhido,
             args.modelo_efetivo_pane,
