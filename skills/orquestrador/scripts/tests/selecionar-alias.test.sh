@@ -472,5 +472,71 @@ rodar "alias marcado disponivel = false no TOML é descartado com indisponivel_c
   "d['escolhido']['alias'] == 'revisao-sol' and d['descartes'][0]['alias'] == 'revisao-padrao' and d['descartes'][0]['motivo'] == 'indisponivel_config'" \
   --config "$EXEMPLO" --local-config "$TMP/disponibilidade-alias.toml" --papel revisao --executor-alias implementacao-agy
 
+# 25. Regressão r2 (Sério): prefixo opencode-go/ real para DeepSeek e GLM (executores e cadeia Neon -> DeepSeek -> GLM)
+cat >"$TMP/opencode-go.toml" <<'TOML'
+[aliases.implementacao-padrao]
+harness = "agy"
+modelo = "gemini-4-neon-medium"
+familia = "gemini"
+esforco = ""
+
+[aliases.implementacao-fallback]
+harness = "opencode"
+modelo = "opencode-go/deepseek-v4.1-flash"
+familia = "deepseek"
+esforco = "medium"
+
+[aliases.implementacao-reserva]
+harness = "opencode"
+modelo = "opencode-go/glm-5.3-flash"
+familia = "glm"
+esforco = "medium"
+
+[aliases.revisao-padrao]
+harness = "codex"
+modelo = "gpt-6.3-astra"
+familia = "gpt"
+esforco = "medium"
+
+[[selecao]]
+papel = "implementacao"
+complexidade = "*"
+risco = "*"
+alias = "implementacao-padrao"
+fallback = ["implementacao-fallback", "implementacao-reserva"]
+
+[[selecao]]
+papel = "revisao"
+complexidade = "*"
+risco = "*"
+alias = "revisao-padrao"
+fallback = []
+TOML
+
+rodar "opencode-go/ cadeia implementacao: sem Neon cai para DeepSeek" 0 \
+  "d['escolhido']['alias'] == 'implementacao-fallback' and d['escolhido']['modelo'] == 'opencode-go/deepseek-v4.1-flash' and d['escolhido']['familia'] == 'deepseek'" \
+  --config "$TMP/opencode-go.toml" --papel implementacao --indisponivel implementacao-padrao
+
+rodar "opencode-go/ cadeia implementacao: sem Neon e sem DeepSeek cai para GLM" 0 \
+  "d['escolhido']['alias'] == 'implementacao-reserva' and d['escolhido']['modelo'] == 'opencode-go/glm-5.3-flash' and d['escolhido']['familia'] == 'glm'" \
+  --config "$TMP/opencode-go.toml" --papel implementacao \
+  --indisponivel implementacao-padrao --indisponivel implementacao-fallback
+
+rodar "opencode-go/deepseek-v4.1-flash como executor na revisão resolve deepseek e escolhe Astra" 0 \
+  "d['executor_familia'] == 'deepseek' and d['escolhido']['alias'] == 'revisao-padrao'" \
+  --config "$TMP/opencode-go.toml" --papel revisao --executor-alias implementacao-fallback
+
+rodar "opencode-go/glm-5.3-flash como executor na revisão resolve glm e escolhe Astra" 0 \
+  "d['executor_familia'] == 'glm' and d['escolhido']['alias'] == 'revisao-padrao'" \
+  --config "$TMP/opencode-go.toml" --papel revisao --executor-alias implementacao-reserva
+
+rodar "opencode-go/ com modelo desconhecido (opencode-go/mystery-99) continua rejeitado" 4 \
+  "d['status'] == 'par_invalido' and d['motivo'] == 'executor_modelo_desconhecido:opencode-go/mystery-99'" \
+  --config "$TMP/opencode-go.toml" --papel revisao --executor-modelo opencode-go/mystery-99
+
+rodar "opencode-go/ com modelo inventado (opencode-go/mystery-deepseek-99) continua rejeitado" 4 \
+  "d['status'] == 'par_invalido' and d['motivo'] == 'executor_modelo_desconhecido:opencode-go/mystery-deepseek-99'" \
+  --config "$TMP/opencode-go.toml" --papel revisao --executor-modelo opencode-go/mystery-deepseek-99
+
 printf '\nTotal: %d, falhas: %d\n' "$TOTAL" "$FALHAS"
 [ "$FALHAS" -eq 0 ]

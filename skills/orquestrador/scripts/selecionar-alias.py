@@ -39,8 +39,8 @@ FAMILIAS_CONHECIDAS = frozenset({"gemini", "gpt", "claude", "deepseek", "glm"})
 
 # Mapeamento canônico de identificadores completos de modelo -> família.
 # Aceita prefixo opcional de provedor (ex.: openai/, anthropic/, google/,
-# deepseek/, z-ai/, zhipu/, openrouter/<provedor>/), mas exige o padrão
-# completo do modelo para rejeitar identificadores inventados ou desconhecidos.
+# deepseek/, z-ai/, zhipu/, opencode-go/, openrouter/<provedor>/), mas exige o
+# padrão completo do modelo para rejeitar identificadores inventados ou desconhecidos.
 PADROES_MODELO_FAMILIA: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
@@ -65,14 +65,14 @@ PADROES_MODELO_FAMILIA: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     (
         re.compile(
-            r"^(?:(?:openrouter/)?deepseek/)?deepseek-(?:r[0-9]+|v[0-9]+(?:\.[0-9]+)?|chat|reasoner|coder)(?:-[a-z0-9.]+)?$",
+            r"^(?:(?:openrouter/)?deepseek/|opencode-go/)?deepseek-(?:r[0-9]+|v[0-9]+(?:\.[0-9]+)?|chat|reasoner|coder)(?:-[a-z0-9.]+)?$",
             re.IGNORECASE,
         ),
         "deepseek",
     ),
     (
         re.compile(
-            r"^(?:(?:openrouter/)?(?:zhipu|z-ai|zai)/)?glm-[0-9]+(?:\.[0-9]+)?(?:-[a-z0-9.]+)?$",
+            r"^(?:(?:openrouter/)?(?:zhipu|z-ai|zai)/|opencode-go/)?glm-[0-9]+(?:\.[0-9]+)?(?:-[a-z0-9.]+)?$",
             re.IGNORECASE,
         ),
         "glm",
