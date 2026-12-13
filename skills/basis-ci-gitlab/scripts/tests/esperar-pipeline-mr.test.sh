@@ -571,6 +571,44 @@ printf '[%s]\n' "$(job_obj 1372 unit failed false runner_system_failure)" > "$TM
 caso confirmacao-reclassificada-transitoria 1 "reclassificado (runner_system_failure)" --sinais "$SINAIS_S1B" 10 5
 verifica confirmacao-reclassificada-zero-sinais bash -c '[ ! -s "'"$SINAIS_S1B"'" ]'
 
+# 11j6. Regressão B2 (R3): traces contraditórios/pulados após início de análise e todos os testes pulados -> saída 5
+limpa
+mr_json "$SHA_A" 1154 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1381 check-quality success)" > "$TMP/f/jobs.json"
+printf 'Running with gitlab-runner\nAnalisando target app\nAnalysis skipped\nJob succeeded\n' > "$TMP/f/trace.1381.txt"
+MAXF=1 caso trace-analisando-e-analysis-skipped 5 "sem evidência de análise além do rodapé do runner" 10 0
+
+limpa
+mr_json "$SHA_A" 1155 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1382 check-quality success)" > "$TMP/f/jobs.json"
+printf 'Running with gitlab-runner\nAnalisando target app\nIgnorando análise por configuração\nJob succeeded\n' > "$TMP/f/trace.1382.txt"
+MAXF=1 caso trace-analisando-e-ignorando-analise 5 "sem evidência de análise além do rodapé do runner" 10 0
+
+limpa
+mr_json "$SHA_A" 1156 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1383 check-quality success)" > "$TMP/f/jobs.json"
+printf 'Running with gitlab-runner\ncheck-quality: OK (skipped)\nJob succeeded\n' > "$TMP/f/trace.1383.txt"
+MAXF=1 caso trace-check-quality-ok-skipped 5 "sem evidência de análise além do rodapé do runner" 10 0
+
+limpa
+mr_json "$SHA_A" 1157 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1384 check-quality success)" > "$TMP/f/jobs.json"
+printf 'Running with gitlab-runner\nTests run: 3, Failures: 0, Errors: 0, Skipped: 3\nJob succeeded\n' > "$TMP/f/trace.1384.txt"
+MAXF=1 caso trace-maven-todos-skipped 5 "sem evidência de análise além do rodapé do runner" 10 0
+
+# 11j7. Regressão S3 (R3): MR ainda em failed mas confirmação traz retry 1392 running -> descarta desfecho terminal e aceita depois!
+limpa
+SINAIS_S3="$TMP/f/sinais-s3.ndjson"
+mr_json "$SHA_A" 1158 "$SHA_A" failed  merge_request_event mr.1.json
+mr_json "$SHA_A" 1158 "$SHA_A" failed  merge_request_event mr.2.json
+mr_json "$SHA_A" 1158 "$SHA_A" success merge_request_event mr.json
+printf '[%s]\n' "$(job_obj 1391 check-quality failed false script_failure)" > "$TMP/f/jobs.1.json"
+printf '[%s,%s]\n' "$(job_obj 1391 check-quality failed false script_failure true)" "$(job_obj 1392 check-quality running false)" > "$TMP/f/jobs.2.json"
+printf '[%s,%s]\n' "$(job_obj 1391 check-quality failed false script_failure true)" "$(job_obj 1392 check-quality success false)" > "$TMP/f/jobs.json"
+trace_ok trace.1392.txt
+caso retry-em-execucao-na-confirmacao-descarta-terminal 0 "pipeline 1158 sha $SHA_A status success check-quality success" --sinais "$SINAIS_S3" 10 10
+verifica retry-em-execucao-zero-sinais bash -c '[ ! -s "'"$SINAIS_S3"'" ]'
+
 # 11k. Log longo com evidência de análise efetiva -> saída 0 (sem SIGPIPE)
 limpa
 mr_json "$SHA_A" 1141 "$SHA_A" success

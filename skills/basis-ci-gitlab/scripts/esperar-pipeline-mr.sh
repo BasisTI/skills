@@ -358,9 +358,26 @@ emitir_sinal() {
   fi
 }
 
+# Verifica resumo Maven `Tests run: R, Failures: F, Errors: E, Skipped: S` exigindo >= 1 teste
+# efetivamente executado (R > 0, F == 0, E == 0 e R > S).
+linha_maven_tests_run_positiva() {
+  awk '
+    BEGIN { IGNORECASE = 1; ok = 0 }
+    match($0, /tests[[:space:]]+run:[[:space:]]*([0-9]+)/, m) {
+      run = m[1] + 0
+      fail = 0; errs = 0; skip = 0
+      if (match($0, /failures:[[:space:]]*([0-9]+)/, f)) fail = f[1] + 0
+      if (match($0, /errors:[[:space:]]*([0-9]+)/, e)) errs = e[1] + 0
+      if (match($0, /skipped:[[:space:]]*([0-9]+)/, s)) skip = s[1] + 0
+      if (run > 0 && fail == 0 && errs == 0 && run > skip) { ok = 1; exit 0 }
+    }
+    END { exit(ok ? 0 : 1) }
+  ' <<<"$1"
+}
+
 # Verifica se o trace contém evidência positiva específica de resultado de análise além do rodapé
 # do runner nos templates suportados, descartando comandos ecoados (inclusive com ANSI), logs
-# explícitos de análise ignorada/desabilitada, contagem zero e mero nome/presença de ferramenta.
+# explícitos de análise ignorada/desabilitada/pulada, contagem zero e mero nome/presença de ferramenta.
 trace_tem_evidencia_analise() {
   local texto="$1"
   local uteis filtrado
@@ -370,15 +387,18 @@ trace_tem_evidencia_analise() {
       || true
   )
   [ -n "$uteis" ] || return 1
-  if grep -Eiq '(\b0[[:space:]]+target(\(s\)|s)?[[:space:]]+analisad|\ban[aá]lise[[:space:]]+(ignorada|desabilitada|desativada|pulada|skip)|\bsonar(qube)?[[:space:]]+(desativad[oa]|desabilitad[oa]|ignorad[oa]|skipped|disabled)|\bquality[[:space:]]+gate([[:space:]]+status)?[[:space:]]*[:=]?[[:space:]]*(skipped|disabled|desativad[oa]|desabilitad[oa])|\bcheck-quality[[:space:]]+(ignorad[oa]|desabilitad[oa]|desativad[oa]|skipped|disabled)|\bsem[[:space:]]+an[aá]lise\b)' <<<"$uteis"; then
+  if grep -Eiq '(\b0[[:space:]]+target(\(s\)|s)?[[:space:]]+analisad|\ban[aá]lise[[:space:]]+(ignorada|desabilitada|desativada|pulada|skip)|\b(ignorando|pulando|desabilitando|desativando)[[:space:]]+.*an[aá]lise|\banalysis[[:space:]]+(skipped|ignored|disabled)|\b(skipping|ignoring)[[:space:]]+.*(analysis|sonar|quality|check-quality)|\bsonar(qube)?[[:space:]]*[:=-]?[[:space:]]*(desativad[oa]|desabilitad[oa]|ignorad[oa]|skipped|disabled)|\bquality[[:space:]]+gate([[:space:]]+status)?[[:space:]]*[:=]?[[:space:]]*(skipped|disabled|desativad[oa]|desabilitad[oa])|\bcheck-quality[[:space:]]*[:=-]?.*\b(ignorad[oa]|desabilitad[oa]|desativad[oa]|skipped|disabled)\b|\bsem[[:space:]]+an[aá]lise\b)' <<<"$uteis"; then
     return 1
   fi
+  if linha_maven_tests_run_positiva "$uteis"; then
+    return 0
+  fi
   filtrado=$(
-    grep -Eiv '(desativad[oa]|desabilitad[oa]|disabled|ignorad[oa]|puland[oa]|not[[:space:]]+configured|n[aã]o[[:space:]]+configurad[oa]|no[[:space:]]+tests|nenhum[[:space:]]+teste|\b0[[:space:]]+tests?[[:space:]]+run\b|tests[[:space:]]+run:[[:space:]]*0\b|\banalysis[[:space:]]+skipped\b)' <<<"$uteis" \
+    grep -Eiv '(desativad[oa]|desabilitad[oa]|disabled|ignorad[oa]|puland[oa]|not[[:space:]]+configured|n[aã]o[[:space:]]+configurad[oa]|no[[:space:]]+tests|nenhum[[:space:]]+teste|\b0[[:space:]]+tests?[[:space:]]+run\b|tests[[:space:]]+run:[[:space:]]*0\b|\bskipped\b)' <<<"$uteis" \
       || true
   )
   [ -n "$filtrado" ] || return 1
-  if grep -Eiq '(analisando[[:space:]]+target[[:space:]]+[^[:space:]]+|\b[1-9][0-9]*[[:space:]]+target(\(s\)|s)?[[:space:]]+analisad[oa]s?\b|check-quality:[[:space:]]*(ok|aprovad[oa]|conclu[ií]d[oa]|passed)\b|analysis[[:space:]]+successful|info:[[:space:]]*analysis[[:space:]]+total[[:space:]]+time:|quality[[:space:]]+gate([[:space:]]+status)?[[:space:]]*[:=][[:space:]]*(ok|passed|aprovad[oa])\b|tests[[:space:]]+run:[[:space:]]*[1-9][0-9]*|test[[:space:]]+suites:[[:space:]]*[1-9][0-9]*[[:space:]]+passed|\b[1-9][0-9]*[[:space:]]+passed\b)' <<<"$filtrado"; then
+  if grep -Eiq '(analisando[[:space:]]+target[[:space:]]+[^[:space:]]+|\b[1-9][0-9]*[[:space:]]+target(\(s\)|s)?[[:space:]]+analisad[oa]s?\b|check-quality:[[:space:]]*(ok|aprovad[oa]|conclu[ií]d[oa]|passed)\b|analysis[[:space:]]+successful|info:[[:space:]]*analysis[[:space:]]+total[[:space:]]+time:|quality[[:space:]]+gate([[:space:]]+status)?[[:space:]]*[:=][[:space:]]*(ok|passed|aprovad[oa])\b|test[[:space:]]+suites:[[:space:]]*[1-9][0-9]*[[:space:]]+passed|\b[1-9][0-9]*[[:space:]]+passed\b)' <<<"$filtrado"; then
     return 0
   fi
   grep -Eq '^(---[[:space:]]*PASS:[[:space:]]+|ok[[:space:]]+[^[:space:]]+[[:space:]]+([0-9]+\.[0-9]+s|\(cached\)))' <<<"$filtrado"
@@ -452,9 +472,14 @@ avaliar_falhas_obrigatorias() {
     local ativas_conf
     ativas_conf=$(resumir_tentativas_ativas "$JOBS_JSON")
 
-    local item chave jname jid jtent jstatus jreason jurl jreason_conf
+    local item chave jname jid jtent jstatus jreason jurl jreason_conf retry_ativo=0
     for item in "${candidatas[@]}"; do
       IFS=$'\x1f' read -r chave jname jid jtent jstatus jreason jurl <<<"$item"
+      if jq -e --arg nome "$jname" --argjson id "$jid" '
+        any(.[]; .name == $nome and .id != $id and ((.retried // false) == false) and (.status == "running" or .status == "pending" or .status == "created" or .status == "waiting_for_resource" or .status == "preparing" or .status == "scheduled"))
+      ' <<<"$ativas_conf" >/dev/null 2>&1; then
+        retry_ativo=1
+      fi
       jreason_conf=$(jq -r --arg nome "$jname" --argjson id "$jid" '
         [.[] | select(.name == $nome and .id == $id and .status == "failed" and (.allow_failure == false) and ((.retried // false) == false))][0].failure_reason // ""
       ' <<<"$ativas_conf" 2>/dev/null || true)
@@ -466,6 +491,10 @@ avaliar_falhas_obrigatorias() {
       SINAIS_EMITIDOS["$chave"]=1
       emitir_sinal "$jname" "$jid" "$jtent" "$jstatus" "$jreason_conf" "$jurl"
     done
+    if [ "$retry_ativo" -eq 1 ]; then
+      printf '%s  retry ativo detectado na confirmação; descartando desfecho terminal anterior\n' "$(date +%H:%M:%S)"
+      return 1
+    fi
   fi
   return 0
 }
