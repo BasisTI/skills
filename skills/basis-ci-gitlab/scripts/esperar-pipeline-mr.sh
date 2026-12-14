@@ -241,8 +241,9 @@ ler_jobs_pipeline() {
                  and (.name | type == "string" and length > 0)
                  and (.status | type == "string" and length > 0)
                  and (.allow_failure | type == "boolean"))
+             and (length == (unique_by(.id) | length))
           then .
-          else error("job-incompleto")
+          else error("job-incompleto-ou-duplicado")
           end
       else error("nao-array")
       end
@@ -359,49 +360,111 @@ emitir_sinal() {
 }
 
 # Verifica resumo Maven `Tests run: R, Failures: F, Errors: E, Skipped: S` exigindo >= 1 teste
-# efetivamente executado (R > 0, F == 0, E == 0 e R > S).
+# efetivamente executado (R > 0, F == 0, E == 0 e R > S). 100% POSIX awk (compatível com mawk/gawk).
 linha_maven_tests_run_positiva() {
   awk '
-    BEGIN { IGNORECASE = 1; ok = 0 }
-    match($0, /tests[[:space:]]+run:[[:space:]]*([0-9]+)/, m) {
-      run = m[1] + 0
-      fail = 0; errs = 0; skip = 0
-      if (match($0, /failures:[[:space:]]*([0-9]+)/, f)) fail = f[1] + 0
-      if (match($0, /errors:[[:space:]]*([0-9]+)/, e)) errs = e[1] + 0
-      if (match($0, /skipped:[[:space:]]*([0-9]+)/, s)) skip = s[1] + 0
-      if (run > 0 && fail == 0 && errs == 0 && run > skip) { ok = 1; exit 0 }
+    function extrair_num(linha, pat,    t) {
+      if (!match(linha, pat)) return -1
+      t = substr(linha, RSTART, RLENGTH)
+      sub(/^[^0-9]*/, "", t)
+      return t + 0
+    }
+    BEGIN { ok = 0 }
+    {
+      l = tolower($0)
+      run = extrair_num(l, "tests[[:space:]]+run:[[:space:]]*[0-9]+")
+      if (run > 0) {
+        fail = extrair_num(l, "failures:[[:space:]]*[0-9]+")
+        errs = extrair_num(l, "errors:[[:space:]]*[0-9]+")
+        skip = extrair_num(l, "skipped:[[:space:]]*[0-9]+")
+        if (fail < 0) fail = 0
+        if (errs < 0) errs = 0
+        if (skip < 0) skip = 0
+        if (fail == 0 && errs == 0 && run > skip) { ok = 1; exit 0 }
+      }
     }
     END { exit(ok ? 0 : 1) }
   ' <<<"$1"
 }
 
-# Verifica se o trace contém evidência positiva específica de resultado de análise além do rodapé
-# do runner nos templates suportados, descartando comandos ecoados (inclusive com ANSI), logs
-# explícitos de análise ignorada/desabilitada/pulada, contagem zero e mero nome/presença de ferramenta.
+# Valida evidência terminal do template Daggerverse orchestrator:
+# - Se houver anúncio `Targets para quality check: [t1 t2 ...]`, exige lista não vazia e cobertura
+#   de TODOS os alvos anunciados por linhas terminais `[Quality] OK: <alvo>`.
+# - Sem anúncio, aceita apenas se houver pelo menos uma linha terminal `[Quality] OK: <alvo>`.
+# Retorna: 0 = aceita pelo template Daggerverse; 1 = rejeição definitiva (anúncio incompleto/vazio);
+#          2 = não é trace do template Daggerverse (seguir para demais templates suportados).
+avaliar_template_daggerverse() {
+  awk '
+    BEGIN { teve_anuncio = 0; n_anun = 0; tem_ok = 0 }
+    {
+      if (match($0, /Targets para quality check:[[:space:]]*\[[^\]]*\]/)) {
+        teve_anuncio = 1
+        seg = substr($0, RSTART, RLENGTH)
+        sub(/^.*\[/, "", seg)
+        sub(/\].*$/, "", seg)
+        k = split(seg, arr, /[[:space:]]+/)
+        for (i = 1; i <= k; i++) {
+          if (arr[i] != "") {
+            anun[++n_anun] = arr[i]
+          }
+        }
+      }
+      if (match($0, /\[Quality\][[:space:]]+OK:[[:space:]]*[^[:space:]]+/)) {
+        seg = substr($0, RSTART, RLENGTH)
+        sub(/^.*OK:[[:space:]]*/, "", seg)
+        if (seg != "") {
+          ok_alvo[seg] = 1
+          tem_ok = 1
+        }
+      }
+    }
+    END {
+      if (teve_anuncio) {
+        if (n_anun == 0) exit 1
+        for (i = 1; i <= n_anun; i++) {
+          if (!(anun[i] in ok_alvo)) exit 1
+        }
+        exit 0
+      }
+      if (tem_ok) exit 0
+      exit 2
+    }
+  ' <<<"$1"
+}
+
+# Verifica se o trace contém evidência terminal positiva específica dos templates suportados além do
+# rodapé do runner, descartando comandos ecoados (inclusive com ANSI), anúncios de início isolados,
+# logs explícitos de análise ignorada/desabilitada/pulada, contagem zero e mero nome de ferramenta.
 trace_tem_evidencia_analise() {
   local texto="$1"
-  local uteis filtrado
+  local uteis filtrado rc_dag=0
   uteis=$(
     sed -E $'s/\x1b\\[[0-9;?]*[ -\\/]*[@-~]//g; s/\r$//' <<<"$texto" \
       | grep -Eiv '^[[:space:]]*($|\$[[:space:]]|\+[[:space:]]|running with gitlab-runner|preparing the .*executor|preparing environment|getting source from git|executing "step_script"|restoring cache|saving cache|uploading artifacts|cleaning up project directory|job succeeded|section_start:|section_end:|using docker executor|pulling docker image|authenticated with image registry|skipping git submodules|checking out [0-9a-f]+|fetching changes)' \
       || true
   )
   [ -n "$uteis" ] || return 1
-  if grep -Eiq '(\b0[[:space:]]+target(\(s\)|s)?[[:space:]]+analisad|\ban[aá]lise[[:space:]]+(ignorada|desabilitada|desativada|pulada|skip)|\b(ignorando|pulando|desabilitando|desativando)[[:space:]]+.*an[aá]lise|\banalysis[[:space:]]+(skipped|ignored|disabled)|\b(skipping|ignoring)[[:space:]]+.*(analysis|sonar|quality|check-quality)|\bsonar(qube)?[[:space:]]*[:=-]?[[:space:]]*(desativad[oa]|desabilitad[oa]|ignorad[oa]|skipped|disabled)|\bquality[[:space:]]+gate([[:space:]]+status)?[[:space:]]*[:=]?[[:space:]]*(skipped|disabled|desativad[oa]|desabilitad[oa])|\bcheck-quality[[:space:]]*[:=-]?.*\b(ignorad[oa]|desabilitad[oa]|desativad[oa]|skipped|disabled)\b|\bsem[[:space:]]+an[aá]lise\b)' <<<"$uteis"; then
+  if grep -Eiq '(\[quality\][[:space:]]*falhou:|quality[[:space:]]+gate[[:space:]]+failed|\b0[[:space:]]+target(\(s\)|s)?[[:space:]]+analisad|\ban[aá]lise\b.*\b(ignorada|desabilitada|desativada|pulada|skip(ped)?)\b|\b(ignorando|pulando|desabilitando|desativando)\b.*\ban[aá]lise\b|\banalysis\b.*\b(skipped|ignored|disabled)\b|\b(skipping|ignoring)\b.*\b(analysis|sonar|quality|check-quality)\b|\bsonar(qube|scanner)?\b.*\b(desativad[oa]|desabilitad[oa]|ignorad[oa]|skipped|disabled)\b|\bquality[[:space:]]+gate\b.*\b(skipped|disabled|desativad[oa]|desabilitad[oa]|failed|error)\b|\bcheck-quality\b.*\b(ignorad[oa]|desabilitad[oa]|desativad[oa]|skipped|disabled|failed)\b|\bsem[[:space:]]+an[aá]lise\b)' <<<"$uteis"; then
+    return 1
+  fi
+  avaliar_template_daggerverse "$uteis" || rc_dag=$?
+  if [ "$rc_dag" -eq 0 ]; then
+    return 0
+  elif [ "$rc_dag" -eq 1 ]; then
     return 1
   fi
   if linha_maven_tests_run_positiva "$uteis"; then
     return 0
   fi
   filtrado=$(
-    grep -Eiv '(desativad[oa]|desabilitad[oa]|disabled|ignorad[oa]|puland[oa]|not[[:space:]]+configured|n[aã]o[[:space:]]+configurad[oa]|no[[:space:]]+tests|nenhum[[:space:]]+teste|\b0[[:space:]]+tests?[[:space:]]+run\b|tests[[:space:]]+run:[[:space:]]*0\b|\bskipped\b)' <<<"$uteis" \
+    grep -Eiv '(desativad[oa]|desabilitad[oa]|disabled|ignorad[oa]|puland[oa]|not[[:space:]]+configured|n[aã]o[[:space:]]+configurad[oa]|no[[:space:]]+tests|nenhum[[:space:]]+teste|\b0[[:space:]]+tests?[[:space:]]+run\b|tests[[:space:]]+run:[[:space:]]*0\b|\bskipped\b|\bfailed\b)' <<<"$uteis" \
       || true
   )
   [ -n "$filtrado" ] || return 1
-  if grep -Eiq '(analisando[[:space:]]+target[[:space:]]+[^[:space:]]+|\b[1-9][0-9]*[[:space:]]+target(\(s\)|s)?[[:space:]]+analisad[oa]s?\b|check-quality:[[:space:]]*(ok|aprovad[oa]|conclu[ií]d[oa]|passed)\b|analysis[[:space:]]+successful|info:[[:space:]]*analysis[[:space:]]+total[[:space:]]+time:|quality[[:space:]]+gate([[:space:]]+status)?[[:space:]]*[:=][[:space:]]*(ok|passed|aprovad[oa])\b|test[[:space:]]+suites:[[:space:]]*[1-9][0-9]*[[:space:]]+passed|\b[1-9][0-9]*[[:space:]]+passed\b)' <<<"$filtrado"; then
+  if grep -Eiq '(analysis[[:space:]]+successful|info:[[:space:]]*analysis[[:space:]]+total[[:space:]]+time:|quality[[:space:]]+gate([[:space:]]+status)?[[:space:]]*[:=][[:space:]]*(ok|passed|aprovad[oa])\b|test[[:space:]]+suites:[[:space:]]*[1-9][0-9]*[[:space:]]+passed|\b[1-9][0-9]*[[:space:]]+passed\b)' <<<"$filtrado"; then
     return 0
   fi
-  grep -Eq '^(---[[:space:]]*PASS:[[:space:]]+|ok[[:space:]]+[^[:space:]]+[[:space:]]+([0-9]+\.[0-9]+s|\(cached\)))' <<<"$filtrado"
+  grep -Eq '^(---[[:space:]]*PASS:[[:space:]]+[^[:space:]]+|ok[[:space:]]+[^[:space:]]+[[:space:]]+([0-9]+\.[0-9]+s|\(cached\)))' <<<"$filtrado"
 }
 
 # Avalia tentativas ativas de jobs e emite sinais novos de falha obrigatória.
@@ -632,18 +695,28 @@ while :; do
             elif [ "$rc_ev" -eq 1 ]; then
               falhas_leitura=0
             else
-              rc_rev=0
-              revalidar_mr "terminal" || rc_rev=$?
-              if [ "$rc_rev" -eq 2 ]; then
-                registrar_falha_leitura "revalidação da MR !$MR" "$MR_RAW"
-              elif [ "$rc_rev" -eq 1 ]; then
+              retry_ativo_ini=$(jq '[.[] | select(.allow_failure == false and (.retried // false) == false and (.tentativa // 1) > 1 and (.status == "running" or .status == "pending" or .status == "created" or .status == "waiting_for_resource" or .status == "preparing" or .status == "scheduled"))] | length' <<<"$ativas")
+              if [ "$retry_ativo_ini" -gt 0 ]; then
                 falhas_leitura=0
-                printf '%s  head ou pipeline mudou durante a leitura; continuando observação\n' "$(date +%H:%M:%S)"
+                estado="pipeline $pid do head ${head:0:8}: aguardando $retry_ativo_ini retry(s) obrigatório(s) em execução"
+                if [ "$estado" != "$ultimo" ]; then
+                  printf '%s  %s\n' "$(date +%H:%M:%S)" "$estado"
+                  ultimo="$estado"
+                fi
               else
-                falhas_leitura=0
-                cq=$(jq -r '([.[] | select(.name == "check-quality")][0].status) // "ausente"' <<<"$ativas")
-                printf 'pipeline %s sha %s status %s check-quality %s %s\n' "$pid" "$head" "$pstatus" "$cq" "$purl"
-                exit 1
+                rc_rev=0
+                revalidar_mr "terminal" || rc_rev=$?
+                if [ "$rc_rev" -eq 2 ]; then
+                  registrar_falha_leitura "revalidação da MR !$MR" "$MR_RAW"
+                elif [ "$rc_rev" -eq 1 ]; then
+                  falhas_leitura=0
+                  printf '%s  head ou pipeline mudou durante a leitura; continuando observação\n' "$(date +%H:%M:%S)"
+                else
+                  falhas_leitura=0
+                  cq=$(jq -r '([.[] | select(.name == "check-quality")][0].status) // "ausente"' <<<"$ativas")
+                  printf 'pipeline %s sha %s status %s check-quality %s %s\n' "$pid" "$head" "$pstatus" "$cq" "$purl"
+                  exit 1
+                fi
               fi
             fi
             ;;
