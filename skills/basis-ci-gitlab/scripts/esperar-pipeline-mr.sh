@@ -642,12 +642,27 @@ registrar_falha_confirmada_job() {
   fi
 }
 
-# Verifica se toda falha obrigatória já confirmada (inclusive carregada do NDJSON após reinício)
-# possui uma tentativa posterior (id > id_falhado) presente e concluída com êxito na listagem atual (B1).
-contar_falhas_confirmadas_nao_resolvidas() {
+# Conta a união de jobs obrigatórios inválidos/falhados no histórico cumulativo com falhas
+# confirmadas sem resolução posterior na listagem atual, evitando duplicar o mesmo job na contagem (M1).
+contar_jobs_inconsistentes_aceite() {
   local ativas_json="$1"
   local prefixo="${proj}|${pid}|${head}|"
-  local grupo jname id_falhado st_atual id_atual count=0
+  local -A uniao=()
+  local grupo max_id chave_max st allow jname id_falhado id_atual st_atual
+  for grupo in "${!JOB_IDS_VISTOS[@]}"; do
+    case "$grupo" in
+      "${prefixo}"*) ;;
+      *) continue ;;
+    esac
+    max_id=$(ultimo_id_visto "$grupo")
+    chave_max="${grupo}|${max_id}"
+    allow="${JOB_ALLOW_VISTO[$chave_max]:-true}"
+    [ "$allow" = "false" ] || continue
+    st="${JOB_STATUS_VISTO[$chave_max]:-}"
+    if ! status_job_ativo "$st" && ! status_job_terminal_aceite "$st"; then
+      uniao["$grupo"]=1
+    fi
+  done
   for grupo in "${!JOB_FALHA_CONFIRMADA_ID[@]}"; do
     case "$grupo" in
       "${prefixo}"*) ;;
@@ -660,15 +675,14 @@ contar_falhas_confirmadas_nao_resolvidas() {
       | if $j == null then "\u001f" else [($j.id | tostring), ($j.status // "")] | join("\u001f") end
     ' <<<"$ativas_json")
     if [ -z "$id_atual" ] || [ "$id_atual" -le "$id_falhado" ]; then
-      count=$((count + 1))
+      uniao["$grupo"]=1
     elif status_job_ativo "$st_atual"; then
-      # Retry posterior ainda ativo: tratado como pendente, não como aceite.
       continue
     elif [ "$st_atual" != "success" ]; then
-      count=$((count + 1))
+      uniao["$grupo"]=1
     fi
   done
-  printf '%s' "$count"
+  printf '%s' "${#uniao[@]}"
 }
 
 ultimo_id_visto() {
@@ -943,8 +957,7 @@ while :; do
         case "$pstatus" in
           success)
             obrig_pendentes=$(contar_pendentes_cumulativos "todos")
-            obrig_invalidos=$(contar_invalidos_cumulativos)
-            falhas_nao_res=$(contar_falhas_confirmadas_nao_resolvidas "$ativas")
+            obrig_inconsistentes=$(contar_jobs_inconsistentes_aceite "$ativas")
             if [ "$obrig_pendentes" -gt 0 ]; then
               falhas_leitura=0
               estado="pipeline $pid do head ${head:0:8}: aguardando $obrig_pendentes job(s) obrigatório(s) finalizar(em)"
@@ -952,8 +965,8 @@ while :; do
                 printf '%s  %s\n' "$(date +%H:%M:%S)" "$estado"
                 ultimo="$estado"
               fi
-            elif [ "$obrig_invalidos" -gt 0 ] || [ "$falhas_nao_res" -gt 0 ]; then
-              registrar_falha_leitura "inconsistência: pipeline #$pid marcada success com $((obrig_invalidos + falhas_nao_res)) job(s) obrigatório(s) falhado(s)/não resolvido(s)" "pipeline success com job obrigatório inválido, falhado ou sem resolução confirmada"
+            elif [ "$obrig_inconsistentes" -gt 0 ]; then
+              registrar_falha_leitura "inconsistência: pipeline #$pid marcada success com $obrig_inconsistentes job(s) obrigatório(s) falhado(s)/não resolvido(s)" "pipeline success com job obrigatório inválido, falhado ou sem resolução confirmada"
             else
               cq_job=$(jq -c '[.[] | select(.name == "check-quality" and (.retried // false) == false)][0] // {}' <<<"$ativas")
               cq=$(jq -r '.status // "ausente"' <<<"$cq_job")
@@ -985,12 +998,11 @@ while :; do
                     registrar_listagem_jobs "$JOBS_JSON"
                     ativas_aceite=$(resumir_tentativas_ativas "$JOBS_JSON")
                     obrig_pend_conf=$(contar_pendentes_cumulativos "todos")
-                    obrig_inv_conf=$(contar_invalidos_cumulativos)
-                    falhas_nao_res_conf=$(contar_falhas_confirmadas_nao_resolvidas "$ativas_aceite")
+                    obrig_incons_conf=$(contar_jobs_inconsistentes_aceite "$ativas_aceite")
                     cq_max_id=$(ultimo_id_visto "${proj}|${pid}|${head}|check-quality")
-                    if [ "$obrig_pend_conf" -gt 0 ] || [ "$obrig_inv_conf" -gt 0 ] || [ "$falhas_nao_res_conf" -gt 0 ] || [ "$cq_max_id" != "$cq_id" ] || ! jq -e --argjson id "$cq_id" 'any(.[]; .name == "check-quality" and .id == $id and .status == "success" and ((.retried // false) == false))' <<<"$ativas_aceite" >/dev/null 2>&1; then
-                      if [ "$obrig_inv_conf" -gt 0 ] || [ "$falhas_nao_res_conf" -gt 0 ]; then
-                        registrar_falha_leitura "inconsistência na confirmação de aceite da pipeline #$pid: falha obrigatória sem resolução confirmada" "confirmação de aceite omitiu resolução de falha obrigatória"
+                    if [ "$obrig_pend_conf" -gt 0 ] || [ "$obrig_incons_conf" -gt 0 ] || [ "$cq_max_id" != "$cq_id" ] || ! jq -e --argjson id "$cq_id" 'any(.[]; .name == "check-quality" and .id == $id and .status == "success" and ((.retried // false) == false))' <<<"$ativas_aceite" >/dev/null 2>&1; then
+                      if [ "$obrig_incons_conf" -gt 0 ]; then
+                        registrar_falha_leitura "inconsistência na confirmação de aceite da pipeline #$pid: $obrig_incons_conf job(s) obrigatório(s) falhado(s)/não resolvido(s)" "confirmação de aceite omitiu resolução de falha obrigatória"
                       else
                         falhas_leitura=0
                         printf '%s  tentativa ativa de check-quality ou jobs obrigatórios mudaram após leitura do trace; descartando aceite anterior\n' "$(date +%H:%M:%S)"

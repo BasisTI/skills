@@ -852,7 +852,7 @@ rm -f "$TMP/f/jobs.json" "$TMP/f/mr.json"
 mr_json "$SHA_A" 1190 "$SHA_A" success
 printf '[%s]\n' "$(job_obj 1902 check-quality success false)" > "$TMP/f/jobs.json"
 trace_ok trace.1902.txt
-MAXF=1 caso reinicio-b1-parcial-sem-unit-nao-aceita 5 "inconsistência" --sinais "$SINAIS_B1R7" 10 10
+MAXF=1 caso reinicio-b1-parcial-sem-unit-nao-aceita 5 "com 1 job(s) obrigatório(s) falhado(s)/não resolvido(s)" --sinais "$SINAIS_B1R7" 10 10
 
 # Reinício 2: 1ª leitura traz unit 1903 success, mas confirmação pós-trace omite unit 1903 -> saída 5!
 rm -f "$TMP/f/jobs.json" "$TMP/f/jobs.1.json" "$TMP/f/jobs.2.json"
