@@ -658,6 +658,61 @@ printf '[%s]\n[%s]\n' "$(job_obj 1410 unit failed false script_failure)" "$(job_
 MAXF=1 caso gitlab-paginas-duplicadas-falha-fechado 5 "leitura de jobs da pipeline #1165" --sinais "$SINAIS_DUP" 10 0
 verifica gitlab-paginas-duplicadas-zero-sinais bash -c '[ ! -s "'"$SINAIS_DUP"'" ]'
 
+# 11j10. Regressão B1 (R5): comando ecoado com timestamp GitLab (Quality OK e ANALYSIS SUCCESSFUL) -> saída 5; saída genuína com timestamp -> saída 0
+limpa
+mr_json "$SHA_A" 1166 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1420 check-quality success)" > "$TMP/f/jobs.json"
+printf '2026-12-13T19:00:00.000000Z 00O $ grep -Fq "[Quality] OK: app" quality.log || true\nJob succeeded\n' > "$TMP/f/trace.1420.txt"
+MAXF=1 caso trace-comando-timestamp-quality-ok 5 "sem evidência de análise além do rodapé do runner" 10 0
+
+limpa
+mr_json "$SHA_A" 1167 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1421 check-quality success)" > "$TMP/f/jobs.json"
+printf '2026-12-13T19:00:00.000000Z 00O $ grep -Fq "ANALYSIS SUCCESSFUL" quality.log || true\nJob succeeded\n' > "$TMP/f/trace.1421.txt"
+MAXF=1 caso trace-comando-timestamp-analysis-successful 5 "sem evidência de análise além do rodapé do runner" 10 0
+
+limpa
+mr_json "$SHA_A" 1168 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1422 check-quality success)" > "$TMP/f/jobs.json"
+printf '2026-12-13T19:00:00.000000Z 00O 🎯 Targets para quality check: [app]\n2026-12-13T19:00:01.000000Z 00O ✅ [Quality] OK: app\nJob succeeded\n' > "$TMP/f/trace.1422.txt"
+caso trace-genuino-com-timestamp-aceito 0 "pipeline 1168 sha $SHA_A status success check-quality success" 10 0
+
+# 11j11. Regressão B2 (R5): blocos Dagger incompletos não se somam; Verificando sem OK falha; Verificando+OK aceita
+limpa
+mr_json "$SHA_A" 1169 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1423 check-quality success)" > "$TMP/f/jobs.json"
+printf '🎯 Targets para quality check: [app api]\n✅ [Quality] OK: app\n🎯 Targets para quality check: [app api]\n✅ [Quality] OK: api\nJob succeeded\n' > "$TMP/f/trace.1423.txt"
+MAXF=1 caso trace-daggerverse-blocos-incompletos 5 "sem evidência de análise além do rodapé do runner" 10 0
+
+limpa
+mr_json "$SHA_A" 1170 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1424 check-quality success)" > "$TMP/f/jobs.json"
+printf '🔍 [Quality] Verificando: app\n✅ [Quality] OK: app\n🔍 [Quality] Verificando: api\nJob succeeded\n' > "$TMP/f/trace.1424.txt"
+MAXF=1 caso trace-daggerverse-verificando-sem-ok 5 "sem evidência de análise além do rodapé do runner" 10 0
+
+limpa
+mr_json "$SHA_A" 1171 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1425 check-quality success)" > "$TMP/f/jobs.json"
+printf '🔍 [Quality] Verificando: app\n✅ [Quality] OK: app\nJob succeeded\n' > "$TMP/f/trace.1425.txt"
+caso trace-daggerverse-verificando-concluido-aceito 0 "pipeline 1171 sha $SHA_A status success check-quality success" 10 0
+
+# 11j12. Regressão S1 (R5): retry detectado (501->502) sobrevive quando 3ª listagem omite 501 e mostra só 502 running -> sai 0 quando verde!
+limpa
+SINAIS_S1R5="$TMP/f/sinais-s1r5.ndjson"
+mr_json "$SHA_A" 1172 "$SHA_A" failed  merge_request_event mr.1.json
+mr_json "$SHA_A" 1172 "$SHA_A" failed  merge_request_event mr.2.json
+mr_json "$SHA_A" 1172 "$SHA_A" failed  merge_request_event mr.3.json
+mr_json "$SHA_A" 1172 "$SHA_A" failed  merge_request_event mr.4.json
+mr_json "$SHA_A" 1172 "$SHA_A" success merge_request_event mr.json
+printf '[%s]\n' "$(job_obj 1501 unit failed false script_failure)" > "$TMP/f/jobs.1.json"
+printf '[%s,%s]\n' "$(job_obj 1501 unit failed false script_failure true)" "$(job_obj 1502 unit running false)" > "$TMP/f/jobs.2.json"
+# 3ª listagem omite 1501 retried e mostra apenas 1502 running!
+printf '[%s]\n' "$(job_obj 1502 unit running false)" > "$TMP/f/jobs.3.json"
+printf '[%s,%s]\n' "$(job_obj 1502 unit success false)" "$(job_obj 1503 check-quality success false)" > "$TMP/f/jobs.json"
+trace_ok trace.1503.txt
+caso retry-sem-historico-preserva-id-e-aceita 0 "pipeline 1172 sha $SHA_A status success check-quality success" --sinais "$SINAIS_S1R5" 10 15
+verifica retry-sem-historico-zero-sinais bash -c '[ ! -s "'"$SINAIS_S1R5"'" ]'
+
 # 11k. Log longo com evidência de análise efetiva -> saída 0 (sem SIGPIPE)
 limpa
 mr_json "$SHA_A" 1141 "$SHA_A" success

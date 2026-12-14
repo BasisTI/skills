@@ -359,8 +359,28 @@ emitir_sinal() {
   fi
 }
 
-# Verifica resumo Maven `Tests run: R, Failures: F, Errors: E, Skipped: S` exigindo >= 1 teste
-# efetivamente executado (R > 0, F == 0, E == 0 e R > S). 100% POSIX awk (compatível com mawk/gawk).
+# Normaliza linhas do trace removendo \r, ANSI e prefixos de log (timestamp GitLab Runner e
+# Dagger plain progress), para que comandos ecoados e saídas terminais sejam avaliados ancorados.
+# 100% compatível com gawk e mawk (sem quantificadores {n} no awk).
+normalizar_linhas_trace() {
+  sed -E $'s/\x1b\\[[0-9;?]*[ -\\/]*[@-~]//g; s/\r$//' <<<"$1" | awk '
+    {
+      l = $0
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", l)
+      while (1) {
+        antes = l
+        sub(/^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9](\.[0-9]+)?(Z|[+-][0-9][0-9]:[0-9][0-9])[[:space:]]+([0-9a-fA-F][0-9a-fA-F][OE][+ ]?[[:space:]]*)?/, "", l)
+        sub(/^([0-9]+:[0-9][0-9](\.[0-9]+)?[[:space:]]*\|[[:space:]]*|#[0-9]+[[:space:]]+[0-9.]+[[:space:]]+)/, "", l)
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", l)
+        if (l == antes) break
+      }
+      if (l != "") print l
+    }
+  '
+}
+
+# Verifica linha inteira ancorada de resumo Maven `Tests run: R, Failures: F, Errors: E[, Skipped: S]`
+# exigindo >= 1 teste efetivamente executado (R > 0, F == 0, E == 0 e R > S). Compatível com mawk/gawk.
 linha_maven_tests_run_positiva() {
   awk '
     function extrair_num(linha, pat,    t) {
@@ -372,74 +392,104 @@ linha_maven_tests_run_positiva() {
     BEGIN { ok = 0 }
     {
       l = tolower($0)
-      run = extrair_num(l, "tests[[:space:]]+run:[[:space:]]*[0-9]+")
-      if (run > 0) {
-        fail = extrair_num(l, "failures:[[:space:]]*[0-9]+")
-        errs = extrair_num(l, "errors:[[:space:]]*[0-9]+")
-        skip = extrair_num(l, "skipped:[[:space:]]*[0-9]+")
-        if (fail < 0) fail = 0
-        if (errs < 0) errs = 0
-        if (skip < 0) skip = 0
-        if (fail == 0 && errs == 0 && run > skip) { ok = 1; exit 0 }
+      if (l !~ /^(\[info\][[:space:]]+)?tests[[:space:]]+run:[[:space:]]*[0-9]+,[[:space:]]*failures:[[:space:]]*[0-9]+,[[:space:]]*errors:[[:space:]]*[0-9]+(,[[:space:]]*skipped:[[:space:]]*[0-9]+)?(,.*)?$/) {
+        next
       }
+      run = extrair_num(l, "tests[[:space:]]+run:[[:space:]]*[0-9]+")
+      fail = extrair_num(l, "failures:[[:space:]]*[0-9]+")
+      errs = extrair_num(l, "errors:[[:space:]]*[0-9]+")
+      skip = extrair_num(l, "skipped:[[:space:]]*[0-9]+")
+      if (skip < 0) skip = 0
+      if (run > 0 && fail == 0 && errs == 0 && run > skip) { ok = 1; exit 0 }
     }
     END { exit(ok ? 0 : 1) }
   ' <<<"$1"
 }
 
-# Valida evidência terminal do template Daggerverse orchestrator:
-# - Se houver anúncio `Targets para quality check: [t1 t2 ...]`, exige lista não vazia e cobertura
-#   de TODOS os alvos anunciados por linhas terminais `[Quality] OK: <alvo>`.
-# - Sem anúncio, aceita apenas se houver pelo menos uma linha terminal `[Quality] OK: <alvo>`.
-# Retorna: 0 = aceita pelo template Daggerverse; 1 = rejeição definitiva (anúncio incompleto/vazio);
-#          2 = não é trace do template Daggerverse (seguir para demais templates suportados).
+# Valida evidência terminal do template Daggerverse orchestrator com blocos independentes (B2):
+# - Cada linha inteira ancorada `Targets para quality check: [...]` inicia um bloco independente;
+#   o bloco anterior precisa estar completo antes de abrir o próximo.
+# - Todo alvo anunciado e todo alvo iniciado por `[Quality] Verificando: <alvo>` deve concluir com
+#   `[Quality] OK: <alvo>` dentro do mesmo bloco.
+# Retorna: 0 = aceita pelo template Daggerverse; 1 = rejeição definitiva; 2 = não é trace Daggerverse.
 avaliar_template_daggerverse() {
   awk '
-    BEGIN { teve_anuncio = 0; n_anun = 0; tem_ok = 0 }
+    function validar_bloco(    i, a) {
+      if (teve_anuncio) {
+        if (n_anun == 0) return 0
+        for (i = 1; i <= n_anun; i++) {
+          if (!(anun[i] in ok_alvo)) return 0
+        }
+      }
+      for (a in verif_alvo) {
+        if (!(a in ok_alvo)) return 0
+      }
+      if (!tem_ok) return 0
+      return 1
+    }
+    function limpar_bloco() {
+      teve_anuncio = 0
+      n_anun = 0
+      tem_ok = 0
+      delete anun
+      delete anun_set
+      delete verif_alvo
+      delete ok_alvo
+    }
+    BEGIN { teve_dagger = 0; limpar_bloco() }
     {
-      if (match($0, /Targets para quality check:[[:space:]]*\[[^\]]*\]/)) {
+      if ($0 ~ /^(🎯[[:space:]]+)?Targets para quality check:[[:space:]]*\[[^\]]*\]$/) {
+        if (teve_dagger) {
+          if (!validar_bloco()) exit 1
+          limpar_bloco()
+        }
+        teve_dagger = 1
         teve_anuncio = 1
-        seg = substr($0, RSTART, RLENGTH)
+        seg = $0
         sub(/^.*\[/, "", seg)
         sub(/\].*$/, "", seg)
         k = split(seg, arr, /[[:space:]]+/)
         for (i = 1; i <= k; i++) {
           if (arr[i] != "") {
             anun[++n_anun] = arr[i]
+            anun_set[arr[i]] = 1
           }
         }
+        next
       }
-      if (match($0, /\[Quality\][[:space:]]+OK:[[:space:]]*[^[:space:]]+/)) {
-        seg = substr($0, RSTART, RLENGTH)
-        sub(/^.*OK:[[:space:]]*/, "", seg)
-        if (seg != "") {
-          ok_alvo[seg] = 1
-          tem_ok = 1
-        }
+      if ($0 ~ /^(🔍[[:space:]]+)?\[Quality\][[:space:]]+Verificando:[[:space:]]+[^[:space:]]+$/) {
+        teve_dagger = 1
+        alvo = $0
+        sub(/^.*Verificando:[[:space:]]+/, "", alvo)
+        if (teve_anuncio && !(alvo in anun_set)) exit 1
+        verif_alvo[alvo] = 1
+        next
+      }
+      if ($0 ~ /^(✅[[:space:]]+)?\[Quality\][[:space:]]+OK:[[:space:]]+[^[:space:]]+$/) {
+        teve_dagger = 1
+        alvo = $0
+        sub(/^.*OK:[[:space:]]+/, "", alvo)
+        if (teve_anuncio && !(alvo in anun_set)) exit 1
+        ok_alvo[alvo] = 1
+        tem_ok = 1
+        next
       }
     }
     END {
-      if (teve_anuncio) {
-        if (n_anun == 0) exit 1
-        for (i = 1; i <= n_anun; i++) {
-          if (!(anun[i] in ok_alvo)) exit 1
-        }
-        exit 0
-      }
-      if (tem_ok) exit 0
-      exit 2
+      if (!teve_dagger) exit 2
+      if (!validar_bloco()) exit 1
+      exit 0
     }
   ' <<<"$1"
 }
 
-# Verifica se o trace contém evidência terminal positiva específica dos templates suportados além do
-# rodapé do runner, descartando comandos ecoados (inclusive com ANSI), anúncios de início isolados,
-# logs explícitos de análise ignorada/desabilitada/pulada, contagem zero e mero nome de ferramenta.
+# Verifica se o trace contém evidência terminal positiva ancorada de templates suportados além do
+# rodapé do runner, após normalização estrita de prefixos (timestamp GitLab, ANSI, Dagger e runner).
 trace_tem_evidencia_analise() {
   local texto="$1"
   local uteis filtrado rc_dag=0
   uteis=$(
-    sed -E $'s/\x1b\\[[0-9;?]*[ -\\/]*[@-~]//g; s/\r$//' <<<"$texto" \
+    normalizar_linhas_trace "$texto" \
       | grep -Eiv '^[[:space:]]*($|\$[[:space:]]|\+[[:space:]]|running with gitlab-runner|preparing the .*executor|preparing environment|getting source from git|executing "step_script"|restoring cache|saving cache|uploading artifacts|cleaning up project directory|job succeeded|section_start:|section_end:|using docker executor|pulling docker image|authenticated with image registry|skipping git submodules|checking out [0-9a-f]+|fetching changes)' \
       || true
   )
@@ -461,10 +511,13 @@ trace_tem_evidencia_analise() {
       || true
   )
   [ -n "$filtrado" ] || return 1
-  if grep -Eiq '(analysis[[:space:]]+successful|info:[[:space:]]*analysis[[:space:]]+total[[:space:]]+time:|quality[[:space:]]+gate([[:space:]]+status)?[[:space:]]*[:=][[:space:]]*(ok|passed|aprovad[oa])\b|test[[:space:]]+suites:[[:space:]]*[1-9][0-9]*[[:space:]]+passed|\b[1-9][0-9]*[[:space:]]+passed\b)' <<<"$filtrado"; then
+  if grep -Eiq '^((\[info\]|info:)[[:space:]]+)?(analysis[[:space:]]+successful(,.*)?|analysis[[:space:]]+total[[:space:]]+time:[[:space:]]+[0-9].*|quality[[:space:]]+gate([[:space:]]+status)?[[:space:]]*[:=][[:space:]]*(ok|passed|aprovad[oa]))$' <<<"$filtrado"; then
     return 0
   fi
-  grep -Eq '^(---[[:space:]]*PASS:[[:space:]]+[^[:space:]]+|ok[[:space:]]+[^[:space:]]+[[:space:]]+([0-9]+\.[0-9]+s|\(cached\)))' <<<"$filtrado"
+  if grep -Eiq '^((tests?|test[[:space:]]+suites):[[:space:]]+[1-9][0-9]*[[:space:]]+passed(,.*)?|=+[[:space:]]+[1-9][0-9]*[[:space:]]+passed([[:space:]]+in[[:space:]]+[0-9.]+s)?[[:space:]]*=+)$' <<<"$filtrado"; then
+    return 0
+  fi
+  grep -Eq '^(---[[:space:]]*PASS:[[:space:]]+[^[:space:]]+[[:space:]]+\([0-9]+\.[0-9]+s\)|ok[[:space:]]+[^[:space:]]+[[:space:]]+([0-9]+\.[0-9]+s|\(cached\))([[:space:]].*)?)$' <<<"$filtrado"
 }
 
 # Avalia tentativas ativas de jobs e emite sinais novos de falha obrigatória.
@@ -535,13 +588,15 @@ avaliar_falhas_obrigatorias() {
     local ativas_conf
     ativas_conf=$(resumir_tentativas_ativas "$JOBS_JSON")
 
-    local item chave jname jid jtent jstatus jreason jurl jreason_conf retry_ativo=0
+    local item chave jname jid jtent jstatus jreason jurl jreason_conf retry_ativo=0 jid_retry
     for item in "${candidatas[@]}"; do
       IFS=$'\x1f' read -r chave jname jid jtent jstatus jreason jurl <<<"$item"
-      if jq -e --arg nome "$jname" --argjson id "$jid" '
-        any(.[]; .name == $nome and .id != $id and ((.retried // false) == false) and (.status == "running" or .status == "pending" or .status == "created" or .status == "waiting_for_resource" or .status == "preparing" or .status == "scheduled"))
-      ' <<<"$ativas_conf" >/dev/null 2>&1; then
+      jid_retry=$(jq -r --arg nome "$jname" --argjson id "$jid" '
+        [.[] | select(.name == $nome and .id != $id and ((.retried // false) == false) and (.status == "running" or .status == "pending" or .status == "created" or .status == "waiting_for_resource" or .status == "preparing" or .status == "scheduled"))][0].id // ""
+      ' <<<"$ativas_conf" 2>/dev/null || true)
+      if [ -n "$jid_retry" ]; then
         retry_ativo=1
+        RETRIES_ATIVOS["${proj}|${pid}|${head}|${jname}|${jid_retry}"]=1
       fi
       jreason_conf=$(jq -r --arg nome "$jname" --argjson id "$jid" '
         [.[] | select(.name == $nome and .id == $id and .status == "failed" and (.allow_failure == false) and ((.retried // false) == false))][0].failure_reason // ""
@@ -567,6 +622,7 @@ ultimo=""
 falhas_leitura=0
 declare -A SINAIS_EMITIDOS=()
 declare -A OBS_TRANSITORIAS=()
+declare -A RETRIES_ATIVOS=()
 
 if [ -n "$ARQUIVO_SINAIS" ] && [ -s "$ARQUIVO_SINAIS" ]; then
   while IFS= read -r chave_existente; do
@@ -695,7 +751,17 @@ while :; do
             elif [ "$rc_ev" -eq 1 ]; then
               falhas_leitura=0
             else
-              retry_ativo_ini=$(jq '[.[] | select(.allow_failure == false and (.retried // false) == false and (.tentativa // 1) > 1 and (.status == "running" or .status == "pending" or .status == "created" or .status == "waiting_for_resource" or .status == "preparing" or .status == "scheduled"))] | length' <<<"$ativas")
+              retry_ativo_ini=0
+              while IFS=$'\x1f' read -r rname rid rtent; do
+                [ -n "$rname" ] || continue
+                rchave="${proj}|${pid}|${head}|${rname}|${rid}"
+                if [ "${rtent:-1}" -gt 1 ]; then
+                  RETRIES_ATIVOS["$rchave"]=1
+                  retry_ativo_ini=$((retry_ativo_ini + 1))
+                elif [ -n "${RETRIES_ATIVOS[$rchave]+x}" ]; then
+                  retry_ativo_ini=$((retry_ativo_ini + 1))
+                fi
+              done < <(jq -r '.[] | select(.allow_failure == false and (.retried // false) == false and (.status == "running" or .status == "pending" or .status == "created" or .status == "waiting_for_resource" or .status == "preparing" or .status == "scheduled")) | [.name, (.id | tostring), ((.tentativa // 1) | tostring)] | join("\u001f")' <<<"$ativas")
               if [ "$retry_ativo_ini" -gt 0 ]; then
                 falhas_leitura=0
                 estado="pipeline $pid do head ${head:0:8}: aguardando $retry_ativo_ini retry(s) obrigatório(s) em execução"
