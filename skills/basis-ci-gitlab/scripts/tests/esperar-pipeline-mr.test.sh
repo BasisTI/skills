@@ -196,9 +196,11 @@ printf '[%s,%s,%s]\n' \
   "$(job_obj 801 check-quality failed false unknown_failure)" \
   "$(job_obj 802 lint-opcional failed true script_failure)" \
   "$(job_obj 803 check-extra failed false api_failure)" > "$TMP/f/jobs.2.json"
-printf '[%s,%s,%s]\n' \
+printf '[%s,%s,%s,%s,%s]\n' \
   "$(job_obj 801 check-quality failed false runner_system_failure true)" \
   "$(job_obj 804 check-quality success false)" \
+  "$(job_obj 803 check-extra failed false api_failure true)" \
+  "$(job_obj 805 check-extra success false)" \
   "$(job_obj 802 lint-opcional failed true script_failure)" > "$TMP/f/jobs.json"
 trace_ok trace.804.txt
 caso transitoria-e-opcional 0 "pipeline 400 sha $SHA_A status success check-quality success" --sinais "$SINAIS" 10
@@ -712,6 +714,98 @@ printf '[%s,%s]\n' "$(job_obj 1502 unit success false)" "$(job_obj 1503 check-qu
 trace_ok trace.1503.txt
 caso retry-sem-historico-preserva-id-e-aceita 0 "pipeline 1172 sha $SHA_A status success check-quality success" --sinais "$SINAIS_S1R5" 10 15
 verifica retry-sem-historico-zero-sinais bash -c '[ ! -s "'"$SINAIS_S1R5"'" ]'
+
+# 11j13. Regressão B1/B2 (R6): alvo fora da lista após OK (erro irreversível no END); novo Verificando invalida OK anterior; controle positivo
+limpa
+mr_json "$SHA_A" 1173 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1510 check-quality success)" > "$TMP/f/jobs.json"
+printf '🎯 Targets para quality check: [app]\n✅ [Quality] OK: app\n🔍 [Quality] Verificando: api\nJob succeeded\n' > "$TMP/f/trace.1510.txt"
+MAXF=1 caso trace-daggerverse-alvo-inesperado-apos-ok 5 "sem evidência de análise além do rodapé do runner" 10 0
+
+limpa
+mr_json "$SHA_A" 1174 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1511 check-quality success)" > "$TMP/f/jobs.json"
+printf '🎯 Targets para quality check: [app]\n🔍 [Quality] Verificando: app\n✅ [Quality] OK: app\n🔍 [Quality] Verificando: app\nJob succeeded\n' > "$TMP/f/trace.1511.txt"
+MAXF=1 caso trace-daggerverse-ok-anterior-novo-verificando-incompleto 5 "sem evidência de análise além do rodapé do runner" 10 0
+
+limpa
+mr_json "$SHA_A" 1175 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1512 check-quality success)" > "$TMP/f/jobs.json"
+printf '🔍 [Quality] Verificando: app\n✅ [Quality] OK: app\n🔍 [Quality] Verificando: app\nJob succeeded\n' > "$TMP/f/trace.1512.txt"
+MAXF=1 caso trace-daggerverse-sem-anuncio-ok-anterior-novo-verificando 5 "sem evidência de análise além do rodapé do runner" 10 0
+
+limpa
+mr_json "$SHA_A" 1176 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1513 check-quality success)" > "$TMP/f/jobs.json"
+printf '🎯 Targets para quality check: [app]\n🔍 [Quality] Verificando: app\n✅ [Quality] OK: app\n🔍 [Quality] Verificando: app\n✅ [Quality] OK: app\nJob succeeded\n' > "$TMP/f/trace.1513.txt"
+caso trace-daggerverse-recheck-concluido-aceito 0 "pipeline 1176 sha $SHA_A status success check-quality success" 10 0
+
+# 11j14. Regressão S3 (R6): Vitest positivo real aceito; comando ecoado com timestamp e 0 passed recusados
+limpa
+mr_json "$SHA_A" 1177 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1514 check-quality success)" > "$TMP/f/jobs.json"
+printf ' Test Files  1 passed (1)\n      Tests  3 passed (3)\n   Duration  1.43s\nJob succeeded\n' > "$TMP/f/trace.1514.txt"
+caso trace-vitest-positivo-aceito 0 "pipeline 1177 sha $SHA_A status success check-quality success" 10 0
+
+limpa
+mr_json "$SHA_A" 1178 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1515 check-quality success)" > "$TMP/f/jobs.json"
+printf '2026-12-13T19:00:00.000000Z 00O $ echo "Tests  3 passed (3)"\nJob succeeded\n' > "$TMP/f/trace.1515.txt"
+MAXF=1 caso trace-vitest-comando-timestamp-recusado 5 "sem evidência de análise além do rodapé do runner" 10 0
+
+limpa
+mr_json "$SHA_A" 1179 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1516 check-quality success)" > "$TMP/f/jobs.json"
+printf '      Tests  0 passed (0)\nJob succeeded\n' > "$TMP/f/trace.1516.txt"
+MAXF=1 caso trace-vitest-zero-passed-recusado 5 "sem evidência de análise além do rodapé do runner" 10 0
+
+# 11j15. Regressão S1 (R6): retry observado enquanto pipeline roda (running) sobrevive à transição para failed sem histórico -> chega ao verde (saída 0)
+limpa
+SINAIS_S1R6="$TMP/f/sinais-s1r6.ndjson"
+mr_json "$SHA_A" 1180 "$SHA_A" running merge_request_event mr.1.json
+mr_json "$SHA_A" 1180 "$SHA_A" failed  merge_request_event mr.2.json
+mr_json "$SHA_A" 1180 "$SHA_A" failed  merge_request_event mr.3.json
+mr_json "$SHA_A" 1180 "$SHA_A" success merge_request_event mr.json
+printf '[%s,%s]\n' "$(job_obj 1601 unit failed false script_failure true)" "$(job_obj 1602 unit running false)" > "$TMP/f/jobs.1.json"
+printf '[%s]\n' "$(job_obj 1602 unit running false)" > "$TMP/f/jobs.2.json"
+printf '[%s]\n' "$(job_obj 1602 unit running false)" > "$TMP/f/jobs.3.json"
+printf '[%s,%s]\n' "$(job_obj 1602 unit success false)" "$(job_obj 1603 check-quality success false)" > "$TMP/f/jobs.json"
+trace_ok trace.1603.txt
+caso retry-visto-em-running-sobrevive-a-failed-sem-historico 0 "pipeline 1180 sha $SHA_A status success check-quality success" --sinais "$SINAIS_S1R6" 10 15
+verifica retry-visto-em-running-zero-sinais bash -c '[ ! -s "'"$SINAIS_S1R6"'" ]'
+
+# 11j16. Regressão S2 (R6): perda de histórico na 2ª falha (1702) não suprime sinal nem reseta tentativa para 1; reinício não duplica
+limpa
+SINAIS_S2R6="$TMP/f/sinais-s2r6.ndjson"
+mr_json "$SHA_A" 1181 "$SHA_A" running merge_request_event mr.1.json
+mr_json "$SHA_A" 1181 "$SHA_A" running merge_request_event mr.2.json
+mr_json "$SHA_A" 1181 "$SHA_A" running merge_request_event mr.3.json
+mr_json "$SHA_A" 1181 "$SHA_A" failed  merge_request_event mr.json
+# Leitura 1 + confirmação (1701 failed -> sinal tentativa 1)
+printf '[%s]\n' "$(job_obj 1701 unit failed false script_failure)" > "$TMP/f/jobs.1.json"
+printf '[%s]\n' "$(job_obj 1701 unit failed false script_failure)" > "$TMP/f/jobs.2.json"
+# Leitura seguinte: 1701 retried + 1702 running
+printf '[%s,%s]\n' "$(job_obj 1701 unit failed false script_failure true)" "$(job_obj 1702 unit running false)" > "$TMP/f/jobs.3.json"
+# Leitura final e confirmação: somente 1702 failed (sem 1701 no histórico!) -> precisa emitir 2º sinal com job_id 1702 e tentativa 2
+printf '[%s]\n' "$(job_obj 1702 unit failed false script_failure)" > "$TMP/f/jobs.json"
+caso retry-segunda-falha-sem-historico-emite-tentativa-2 1 "pipeline 1181 sha $SHA_A status failed" --sinais "$SINAIS_S2R6" 10 15
+verifica retry-segunda-falha-dois-sinais bash -c '[ "$(wc -l < "'"$SINAIS_S2R6"'")" -eq 2 ]'
+verifica retry-segunda-falha-tentativa-1 bash -c 'sed -n 1p "'"$SINAIS_S2R6"'" | jq -e ".job_id == 1701 and .tentativa == 1" >/dev/null'
+verifica retry-segunda-falha-tentativa-2 bash -c 'sed -n 2p "'"$SINAIS_S2R6"'" | jq -e ".job_id == 1702 and .tentativa == 2" >/dev/null'
+# Reinício com o mesmo NDJSON e somente 1702 na API não duplica
+rm -f "$TMP/f/mr.1.json" "$TMP/f/mr.2.json" "$TMP/f/mr.3.json" "$TMP/f/jobs.1.json" "$TMP/f/jobs.2.json" "$TMP/f/jobs.3.json"
+: > "$TMP/f/chamadas.txt"
+caso retry-segunda-falha-reinicio-sem-duplicar 1 "pipeline 1181 sha $SHA_A status failed" --sinais "$SINAIS_S2R6" 10 15
+verifica retry-segunda-falha-ainda-dois-sinais bash -c '[ "$(wc -l < "'"$SINAIS_S2R6"'")" -eq 2 ]'
+
+# 11j17. Regressão R6: resposta parcial que omite job obrigatório anteriormente falhado nunca torna sucesso definitivo
+limpa
+mr_json "$SHA_A" 1182 "$SHA_A" running merge_request_event mr.1.json
+mr_json "$SHA_A" 1182 "$SHA_A" success merge_request_event mr.json
+printf '[%s,%s]\n' "$(job_obj 1801 unit failed false script_failure)" "$(job_obj 1802 check-quality running false)" > "$TMP/f/jobs.1.json"
+printf '[%s]\n' "$(job_obj 1802 check-quality success false)" > "$TMP/f/jobs.json"
+trace_ok trace.1802.txt
+MAXF=1 caso resposta-parcial-omite-job-falhado-nao-aceita 5 "inconsistência" 10 10
 
 # 11k. Log longo com evidência de análise efetiva -> saída 0 (sem SIGPIPE)
 limpa
