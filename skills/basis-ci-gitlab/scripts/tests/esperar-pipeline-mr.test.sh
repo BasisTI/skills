@@ -807,6 +807,95 @@ printf '[%s]\n' "$(job_obj 1802 check-quality success false)" > "$TMP/f/jobs.jso
 trace_ok trace.1802.txt
 MAXF=1 caso resposta-parcial-omite-job-falhado-nao-aceita 5 "inconsistência" 10 10
 
+# 11j18. Regressão S2 (R7): Vitest com passed + skipped/todo e soma exata aceito; soma divergente, tudo skipped ou análise ignorada recusados
+limpa
+mr_json "$SHA_A" 1183 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1810 check-quality success)" > "$TMP/f/jobs.json"
+printf ' Test Files  1 passed (1)\n      Tests  3 passed | 1 skipped (4)\n   Duration  1.43s\nJob succeeded\n' > "$TMP/f/trace.1810.txt"
+caso trace-vitest-passed-e-skipped-aceito 0 "pipeline 1183 sha $SHA_A status success check-quality success" 10 0
+
+limpa
+mr_json "$SHA_A" 1184 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1811 check-quality success)" > "$TMP/f/jobs.json"
+printf '      Tests  3 passed | 1 todo (4)\nJob succeeded\n' > "$TMP/f/trace.1811.txt"
+caso trace-vitest-passed-e-todo-aceito 0 "pipeline 1184 sha $SHA_A status success check-quality success" 10 0
+
+limpa
+mr_json "$SHA_A" 1185 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1812 check-quality success)" > "$TMP/f/jobs.json"
+printf '      Tests  3 passed (5)\nJob succeeded\n' > "$TMP/f/trace.1812.txt"
+MAXF=1 caso trace-vitest-soma-divergente-recusado 5 "sem evidência de análise além do rodapé do runner" 10 0
+
+limpa
+mr_json "$SHA_A" 1186 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1813 check-quality success)" > "$TMP/f/jobs.json"
+printf '      Tests  3 skipped (3)\nJob succeeded\n' > "$TMP/f/trace.1813.txt"
+MAXF=1 caso trace-vitest-so-skipped-recusado 5 "sem evidência de análise além do rodapé do runner" 10 0
+
+limpa
+mr_json "$SHA_A" 1187 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1814 check-quality success)" > "$TMP/f/jobs.json"
+printf 'Analysis skipped\n      Tests  3 passed | 1 skipped (4)\nJob succeeded\n' > "$TMP/f/trace.1814.txt"
+MAXF=1 caso trace-vitest-analysis-skipped-global-recusado 5 "sem evidência de análise além do rodapé do runner" 10 0
+
+# 11j19. Regressão B1 (R7): após reinício, falha obrigatória persistida no NDJSON impede aceite parcial, exige retry verde nas duas leituras e libera novo head
+limpa
+SINAIS_B1R7="$TMP/f/sinais-b1r7.ndjson"
+mr_json "$SHA_A" 1190 "$SHA_A" failed
+printf '[%s]\n' "$(job_obj 1901 unit failed false script_failure)" > "$TMP/f/jobs.json"
+caso reinicio-b1-falha-inicial 1 "pipeline 1190 sha $SHA_A status failed" --sinais "$SINAIS_B1R7" 10 10
+verifica reinicio-b1-gravou-sinal bash -c '[ "$(wc -l < "'"$SINAIS_B1R7"'")" -eq 1 ]'
+
+# Reinício 1: MR success com somente check-quality (omite unit 1901) -> saída 5!
+rm -f "$TMP/f/jobs.json" "$TMP/f/mr.json"
+: > "$TMP/f/chamadas.txt"
+mr_json "$SHA_A" 1190 "$SHA_A" success
+printf '[%s]\n' "$(job_obj 1902 check-quality success false)" > "$TMP/f/jobs.json"
+trace_ok trace.1902.txt
+MAXF=1 caso reinicio-b1-parcial-sem-unit-nao-aceita 5 "inconsistência" --sinais "$SINAIS_B1R7" 10 10
+
+# Reinício 2: 1ª leitura traz unit 1903 success, mas confirmação pós-trace omite unit 1903 -> saída 5!
+rm -f "$TMP/f/jobs.json" "$TMP/f/jobs.1.json" "$TMP/f/jobs.2.json"
+: > "$TMP/f/chamadas.txt"
+printf '[%s,%s]\n' "$(job_obj 1903 unit success false)" "$(job_obj 1902 check-quality success false)" > "$TMP/f/jobs.1.json"
+printf '[%s]\n' "$(job_obj 1902 check-quality success false)" > "$TMP/f/jobs.json"
+MAXF=1 caso reinicio-b1-confirmacao-omite-unit-nao-aceita 5 "inconsistência" --sinais "$SINAIS_B1R7" 10 10
+
+# Reinício 3: ambas leituras trazem unit 1903 success + check-quality 1902 success -> saída 0!
+rm -f "$TMP/f/jobs.1.json"
+: > "$TMP/f/chamadas.txt"
+printf '[%s,%s]\n' "$(job_obj 1903 unit success false)" "$(job_obj 1902 check-quality success false)" > "$TMP/f/jobs.json"
+caso reinicio-b1-retry-verde-confirmado-aceita 0 "pipeline 1190 sha $SHA_A status success check-quality success" --sinais "$SINAIS_B1R7" 10 10
+
+# Reinício 4: novo head SHA_B / pipeline 1191 não é bloqueado pela falha de SHA_A -> saída 0!
+: > "$TMP/f/chamadas.txt"
+mr_json "$SHA_B" 1191 "$SHA_B" success
+printf '[%s]\n' "$(job_obj 1910 check-quality success false)" > "$TMP/f/jobs.json"
+trace_ok trace.1910.txt
+caso reinicio-b1-novo-head-aceita 0 "pipeline 1191 sha $SHA_B status success check-quality success" --sinais "$SINAIS_B1R7" 10 10
+
+# 11j20. Regressão S1 (R7): após reinício, ordinal preservado pelo NDJSON (501 transitória retried + 502 falha tentativa 2 -> 503 sem histórico vira tentativa 3)
+limpa
+SINAIS_S1R7="$TMP/f/sinais-s1r7.ndjson"
+mr_json "$SHA_A" 1192 "$SHA_A" failed
+printf '[%s,%s]\n' \
+  "$(job_obj 2001 unit failed false runner_system_failure true)" \
+  "$(job_obj 2002 unit failed false script_failure false)" > "$TMP/f/jobs.json"
+caso reinicio-s1-grava-tentativa-2 1 "pipeline 1192 sha $SHA_A status failed" --sinais "$SINAIS_S1R7" 10 10
+verifica reinicio-s1-linha-1-tentativa-2 bash -c 'sed -n 1p "'"$SINAIS_S1R7"'" | jq -e ".job_id == 2002 and .tentativa == 2" >/dev/null'
+
+# Reinício com somente 2003 failed/script_failure (sem 2001 nem 2002) -> deve gravar job_id=2003, tentativa=3!
+: > "$TMP/f/chamadas.txt"
+printf '[%s]\n' "$(job_obj 2003 unit failed false script_failure false)" > "$TMP/f/jobs.json"
+caso reinicio-s1-nova-falha-vira-tentativa-3 1 "pipeline 1192 sha $SHA_A status failed" --sinais "$SINAIS_S1R7" 10 10
+verifica reinicio-s1-duas-linhas bash -c '[ "$(wc -l < "'"$SINAIS_S1R7"'")" -eq 2 ]'
+verifica reinicio-s1-linha-2-tentativa-3 bash -c 'sed -n 2p "'"$SINAIS_S1R7"'" | jq -e ".job_id == 2003 and .tentativa == 3" >/dev/null'
+
+# Outro reinício com 2003 não duplica
+: > "$TMP/f/chamadas.txt"
+caso reinicio-s1-sem-duplicar-2003 1 "pipeline 1192 sha $SHA_A status failed" --sinais "$SINAIS_S1R7" 10 10
+verifica reinicio-s1-ainda-duas-linhas bash -c '[ "$(wc -l < "'"$SINAIS_S1R7"'")" -eq 2 ]'
+
 # 11k. Log longo com evidência de análise efetiva -> saída 0 (sem SIGPIPE)
 limpa
 mr_json "$SHA_A" 1141 "$SHA_A" success

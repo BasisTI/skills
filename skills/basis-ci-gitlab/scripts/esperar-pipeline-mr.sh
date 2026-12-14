@@ -406,6 +406,44 @@ linha_maven_tests_run_positiva() {
   ' <<<"$1"
 }
 
+# Verifica linha inteira ancorada de resumo Vitest `Tests  P passed [| S skipped] [| T todo] (TOTAL)`
+# exigindo P > 0, nenhum failed e soma exata das parcelas igual a TOTAL (S2). Compatível com mawk/gawk.
+linha_vitest_positiva() {
+  awk '
+    BEGIN { ok = 0 }
+    {
+      l = tolower($0)
+      if (l !~ /^tests?[[:space:]]+[0-9]+[[:space:]]+(passed|skipped|todo)([[:space:]]+\|[[:space:]]+[0-9]+[[:space:]]+(passed|skipped|todo))*[[:space:]]+\([0-9]+\)$/) {
+        next
+      }
+      tot = l
+      sub(/^.*\(/, "", tot)
+      sub(/\)$/, "", tot)
+      tot = tot + 0
+      if (tot <= 0) next
+      corpo = l
+      sub(/^tests?[[:space:]]+/, "", corpo)
+      sub(/[[:space:]]+\([0-9]+\)$/, "", corpo)
+      k = split(corpo, segs, /\|/)
+      passed = 0
+      soma = 0
+      valido = 1
+      for (i = 1; i <= k; i++) {
+        s = segs[i]
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", s)
+        n = split(s, p, /[[:space:]]+/)
+        if (n != 2 || p[1] !~ /^[0-9]+$/) { valido = 0; break }
+        v = p[1] + 0
+        soma += v
+        if (p[2] == "passed") passed += v
+        else if (p[2] != "skipped" && p[2] != "todo") { valido = 0; break }
+      }
+      if (valido && passed > 0 && soma == tot) { ok = 1; exit 0 }
+    }
+    END { exit(ok ? 0 : 1) }
+  ' <<<"$1"
+}
+
 # Valida evidência terminal do template Daggerverse orchestrator com máquina de estados monotônica
 # por alvo/bloco (B1/B2):
 # - Cada linha inteira ancorada `Targets para quality check: [...]` inicia um bloco independente;
@@ -513,7 +551,7 @@ trace_tem_evidencia_analise() {
   elif [ "$rc_dag" -eq 1 ]; then
     return 1
   fi
-  if linha_maven_tests_run_positiva "$uteis"; then
+  if linha_maven_tests_run_positiva "$uteis" || linha_vitest_positiva "$uteis"; then
     return 0
   fi
   filtrado=$(
@@ -524,7 +562,7 @@ trace_tem_evidencia_analise() {
   if grep -Eiq '^((\[info\]|info:)[[:space:]]+)?(analysis[[:space:]]+successful(,.*)?|analysis[[:space:]]+total[[:space:]]+time:[[:space:]]+[0-9].*|quality[[:space:]]+gate([[:space:]]+status)?[[:space:]]*[:=][[:space:]]*(ok|passed|aprovad[oa]))$' <<<"$filtrado"; then
     return 0
   fi
-  if grep -Eiq '^((tests?|test[[:space:]]+suites):[[:space:]]+[1-9][0-9]*[[:space:]]+passed(,.*)?|tests?[[:space:]]+[1-9][0-9]*[[:space:]]+passed([[:space:]]+\|[[:space:]]+[0-9]+[[:space:]]+(skipped|todo))*[[:space:]]+\([0-9]+\)|=+[[:space:]]+[1-9][0-9]*[[:space:]]+passed([[:space:]]+in[[:space:]]+[0-9.]+s)?[[:space:]]*=+)$' <<<"$filtrado"; then
+  if grep -Eiq '^((tests?|test[[:space:]]+suites):[[:space:]]+[1-9][0-9]*[[:space:]]+passed(,.*)?|=+[[:space:]]+[1-9][0-9]*[[:space:]]+passed([[:space:]]+in[[:space:]]+[0-9.]+s)?[[:space:]]*=+)$' <<<"$filtrado"; then
     return 0
   fi
   grep -Eq '^(---[[:space:]]*PASS:[[:space:]]+[^[:space:]]+[[:space:]]+\([0-9]+\.[0-9]+s\)|ok[[:space:]]+[^[:space:]]+[[:space:]]+([0-9]+\.[0-9]+s|\(cached\))([[:space:]].*)?)$' <<<"$filtrado"
@@ -570,19 +608,67 @@ registrar_job_id_visto() {
   JOB_IDS_VISTOS["$chave"]="$nova"
 }
 
-# Devolve o ordinal 1-based estável do job_id no histórico cumulativo do grupo.
+# Devolve o ordinal 1-based estável do job_id no histórico cumulativo do grupo,
+# ancorado em qualquer tentativa persistida no NDJSON para não resetar após reinício (S1).
 tentativa_do_job() {
   local chave="$1" jid="$2"
+  local chave_id="${chave}|${jid}"
+  if [ -n "${JOB_TENTATIVA_PERSISTIDA[$chave_id]:-}" ]; then
+    printf '%s' "${JOB_TENTATIVA_PERSISTIDA[$chave_id]}"
+    return 0
+  fi
   local atual="${JOB_IDS_VISTOS[$chave]:-}"
-  local IFS=',' item pos=0
+  local IFS=',' item ord=0 pers
   for item in $atual; do
-    pos=$((pos + 1))
+    ord=$((ord + 1))
+    pers="${JOB_TENTATIVA_PERSISTIDA[${chave}|${item}]:-}"
+    if [ -n "$pers" ] && [ "$pers" -gt "$ord" ]; then
+      ord="$pers"
+    fi
     if [ "$item" = "$jid" ]; then
-      printf '%s' "$pos"
+      printf '%s' "$ord"
       return 0
     fi
   done
   printf '1'
+}
+
+registrar_falha_confirmada_job() {
+  local grupo="$1" jid="$2"
+  [ -n "$jid" ] || return 0
+  local atual="${JOB_FALHA_CONFIRMADA_ID[$grupo]:-0}"
+  if [ "$jid" -gt "$atual" ]; then
+    JOB_FALHA_CONFIRMADA_ID["$grupo"]="$jid"
+  fi
+}
+
+# Verifica se toda falha obrigatória já confirmada (inclusive carregada do NDJSON após reinício)
+# possui uma tentativa posterior (id > id_falhado) presente e concluída com êxito na listagem atual (B1).
+contar_falhas_confirmadas_nao_resolvidas() {
+  local ativas_json="$1"
+  local prefixo="${proj}|${pid}|${head}|"
+  local grupo jname id_falhado st_atual id_atual count=0
+  for grupo in "${!JOB_FALHA_CONFIRMADA_ID[@]}"; do
+    case "$grupo" in
+      "${prefixo}"*) ;;
+      *) continue ;;
+    esac
+    id_falhado="${JOB_FALHA_CONFIRMADA_ID[$grupo]}"
+    jname="${grupo#${prefixo}}"
+    IFS=$'\x1f' read -r id_atual st_atual < <(jq -r --arg nome "$jname" '
+      ([.[] | select(.name == $nome and ((.retried // false) == false))][0]) as $j
+      | if $j == null then "\u001f" else [($j.id | tostring), ($j.status // "")] | join("\u001f") end
+    ' <<<"$ativas_json")
+    if [ -z "$id_atual" ] || [ "$id_atual" -le "$id_falhado" ]; then
+      count=$((count + 1))
+    elif status_job_ativo "$st_atual"; then
+      # Retry posterior ainda ativo: tratado como pendente, não como aceite.
+      continue
+    elif [ "$st_atual" != "success" ]; then
+      count=$((count + 1))
+    fi
+  done
+  printf '%s' "$count"
 }
 
 ultimo_id_visto() {
@@ -773,6 +859,8 @@ avaliar_falhas_obrigatorias() {
       fi
       jtent=$(tentativa_do_job "$grupo" "$jid")
       SINAIS_EMITIDOS_ID["$chave_id"]=1
+      JOB_TENTATIVA_PERSISTIDA["$chave_id"]="$jtent"
+      registrar_falha_confirmada_job "$grupo" "$jid"
       emitir_sinal "$jname" "$jid" "$jtent" "$jstatus" "$jreason_conf" "$jurl"
     done
     if [ "$retry_ativo" -eq 1 ]; then
@@ -789,16 +877,27 @@ falhas_leitura=0
 declare -A JOB_IDS_VISTOS=()
 declare -A JOB_STATUS_VISTO=()
 declare -A JOB_ALLOW_VISTO=()
+declare -A JOB_TENTATIVA_PERSISTIDA=()
+declare -A JOB_FALHA_CONFIRMADA_ID=()
 declare -A SINAIS_EMITIDOS_ID=()
 declare -A OBS_TRANSITORIAS_ID=()
 
 if [ -n "$ARQUIVO_SINAIS" ] && [ -s "$ARQUIVO_SINAIS" ]; then
-  while IFS=$'\x1f' read -r s_proj s_pid s_sha s_job s_jid; do
+  while IFS=$'\x1f' read -r s_proj s_pid s_sha s_job s_jid s_tent s_status s_allow; do
     [ -n "$s_job" ] && [ -n "$s_jid" ] || continue
     s_grupo="${s_proj}|${s_pid}|${s_sha}|${s_job}"
+    s_chave_id="${s_grupo}|${s_jid}"
     registrar_job_id_visto "$s_grupo" "$s_jid"
-    SINAIS_EMITIDOS_ID["${s_grupo}|${s_jid}"]=1
-  done < <(jq -Rr 'fromjson? | select(type == "object" and .tipo == "falha-job-obrigatorio" and (.job_id | type == "number")) | [(.projeto // ""), (.pipeline_id // "" | tostring), (.sha // ""), (.job // ""), (.job_id | tostring)] | join("\u001f")' "$ARQUIVO_SINAIS" 2>/dev/null || true)
+    SINAIS_EMITIDOS_ID["$s_chave_id"]=1
+    JOB_STATUS_VISTO["$s_chave_id"]="${s_status:-failed}"
+    JOB_ALLOW_VISTO["$s_chave_id"]="${s_allow:-false}"
+    if [ -n "$s_tent" ] && [ "$s_tent" -gt 0 ] 2>/dev/null; then
+      JOB_TENTATIVA_PERSISTIDA["$s_chave_id"]="$s_tent"
+    fi
+    if [ "${s_allow:-false}" != "true" ]; then
+      registrar_falha_confirmada_job "$s_grupo" "$s_jid"
+    fi
+  done < <(jq -Rr 'fromjson? | select(type == "object" and .tipo == "falha-job-obrigatorio" and (.job_id | type == "number")) | [(.projeto // ""), (.pipeline_id // "" | tostring), (.sha // ""), (.job // ""), (.job_id | tostring), ((.tentativa // 0) | tostring), (.status // "failed"), ((if has("allow_failure") then .allow_failure else false end) | tostring)] | join("\u001f")' "$ARQUIVO_SINAIS" 2>/dev/null || true)
 fi
 
 while :; do
@@ -845,6 +944,7 @@ while :; do
           success)
             obrig_pendentes=$(contar_pendentes_cumulativos "todos")
             obrig_invalidos=$(contar_invalidos_cumulativos)
+            falhas_nao_res=$(contar_falhas_confirmadas_nao_resolvidas "$ativas")
             if [ "$obrig_pendentes" -gt 0 ]; then
               falhas_leitura=0
               estado="pipeline $pid do head ${head:0:8}: aguardando $obrig_pendentes job(s) obrigatório(s) finalizar(em)"
@@ -852,8 +952,8 @@ while :; do
                 printf '%s  %s\n' "$(date +%H:%M:%S)" "$estado"
                 ultimo="$estado"
               fi
-            elif [ "$obrig_invalidos" -gt 0 ]; then
-              registrar_falha_leitura "inconsistência: pipeline #$pid marcada success com $obrig_invalidos job(s) obrigatório(s) em estado inválido/falhado" "pipeline success com job obrigatório inválido ou falhado"
+            elif [ "$obrig_invalidos" -gt 0 ] || [ "$falhas_nao_res" -gt 0 ]; then
+              registrar_falha_leitura "inconsistência: pipeline #$pid marcada success com $((obrig_invalidos + falhas_nao_res)) job(s) obrigatório(s) falhado(s)/não resolvido(s)" "pipeline success com job obrigatório inválido, falhado ou sem resolução confirmada"
             else
               cq_job=$(jq -c '[.[] | select(.name == "check-quality" and (.retried // false) == false)][0] // {}' <<<"$ativas")
               cq=$(jq -r '.status // "ausente"' <<<"$cq_job")
@@ -886,10 +986,15 @@ while :; do
                     ativas_aceite=$(resumir_tentativas_ativas "$JOBS_JSON")
                     obrig_pend_conf=$(contar_pendentes_cumulativos "todos")
                     obrig_inv_conf=$(contar_invalidos_cumulativos)
+                    falhas_nao_res_conf=$(contar_falhas_confirmadas_nao_resolvidas "$ativas_aceite")
                     cq_max_id=$(ultimo_id_visto "${proj}|${pid}|${head}|check-quality")
-                    if [ "$obrig_pend_conf" -gt 0 ] || [ "$obrig_inv_conf" -gt 0 ] || [ "$cq_max_id" != "$cq_id" ] || ! jq -e --argjson id "$cq_id" 'any(.[]; .name == "check-quality" and .id == $id and .status == "success" and ((.retried // false) == false))' <<<"$ativas_aceite" >/dev/null 2>&1; then
-                      falhas_leitura=0
-                      printf '%s  tentativa ativa de check-quality ou jobs obrigatórios mudaram após leitura do trace; descartando aceite anterior\n' "$(date +%H:%M:%S)"
+                    if [ "$obrig_pend_conf" -gt 0 ] || [ "$obrig_inv_conf" -gt 0 ] || [ "$falhas_nao_res_conf" -gt 0 ] || [ "$cq_max_id" != "$cq_id" ] || ! jq -e --argjson id "$cq_id" 'any(.[]; .name == "check-quality" and .id == $id and .status == "success" and ((.retried // false) == false))' <<<"$ativas_aceite" >/dev/null 2>&1; then
+                      if [ "$obrig_inv_conf" -gt 0 ] || [ "$falhas_nao_res_conf" -gt 0 ]; then
+                        registrar_falha_leitura "inconsistência na confirmação de aceite da pipeline #$pid: falha obrigatória sem resolução confirmada" "confirmação de aceite omitiu resolução de falha obrigatória"
+                      else
+                        falhas_leitura=0
+                        printf '%s  tentativa ativa de check-quality ou jobs obrigatórios mudaram após leitura do trace; descartando aceite anterior\n' "$(date +%H:%M:%S)"
+                      fi
                     else
                       falhas_leitura=0
                       printf 'pipeline %s sha %s status %s check-quality %s %s\n' "$pid" "$head" "$pstatus" "$cq" "$purl"
