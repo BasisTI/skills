@@ -46,6 +46,9 @@ case "$cmd:$sub" in
   agent:prompt)
     ag="$1"
     echo "$ag" >>"$TEST_STATE/prompts.log"
+    if [ -f "$TEST_STATE/prompt_disconnect" ]; then
+      exit 1
+    fi
     if [ -f "$TEST_STATE/prompt_timeout" ]; then
       echo '{"error":{"code":"timeout","message":"timed out"}}'
       exit 1
@@ -94,6 +97,17 @@ Rodada: 6
 SHA: 0bc48059b5d9948237395c59d04a0d2dab65871c
 Evidências: concluído no instante
 R
+  fi
+  if printf '%s\n' "$*" | grep -q -- "--confirmar-pre-envio"; then
+    if [ -f "$TEST_STATE/reserva_liberada_no_meio" ]; then
+      echo '{"autorizada":false,"acao":"impedimento","impedimento":"reserva_encerrada","bloqueia_apenas_us":true}'
+      exit 0
+    fi
+    echo '{"autorizada":true,"acao":"confirmado_pre_envio","bloqueia_apenas_us":true}'
+    exit 0
+  fi
+  if [ -f "$TEST_STATE/mover_pane_no_meio" ]; then
+    echo "w1:p99" >"$TEST_STATE/pane_exec1"
   fi
   if [ -f "$TEST_STATE/pend_no_envio" ]; then
     touch "$TEST_STATE/pend_aberta"
@@ -275,7 +289,59 @@ else
   echo "ok   S4: dry-run não enviou prompt"
 fi
 
-# 14. espera-onda.sh com --sha/--rodada rejeita relatório de outro SHA e sai em pos-background (11)
+# 14. S2 R3: sem --pane, pane moveu de w1:p31 para w1:p99 após autorização -> impede sem enviar!
+rm -f "$REL" "$STATE/prompts.log" "$STATE/pane_exec1"
+touch "$STATE/mover_pane_no_meio"
+assert_case "S2 R3: pane movido sem --pane impede envio" 14 ocioso_sem_relatorio impedimento \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --chave k-mov
+if [ -f "$STATE/prompts.log" ]; then
+  echo "FAIL S2 R3: não deveria enviar prompt após pane mover"
+  falhas=$((falhas + 1))
+else
+  echo "ok   S2 R3: zero prompts enviados quando pane mudou sem --pane"
+fi
+rm -f "$STATE/mover_pane_no_meio" "$STATE/pane_exec1"
+
+# 15. S2 R3: reserva liberada entre autorização e envio -> ConfirmarPreEnvio impede envio!
+rm -f "$REL" "$STATE/prompts.log"
+touch "$STATE/reserva_liberada_no_meio"
+assert_case "S2 R3: reserva liberada antes do envio impede prompt" 14 ocioso_sem_relatorio impedimento \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --reserva 1 --geracao 1 --chave k-resv-lib
+if [ -f "$STATE/prompts.log" ]; then
+  echo "FAIL S2 R3: não deveria enviar prompt após reserva liberada"
+  falhas=$((falhas + 1))
+else
+  echo "ok   S2 R3: zero prompts enviados quando reserva foi liberada no meio"
+fi
+rm -f "$STATE/reserva_liberada_no_meio"
+
+# 16. S3 R3: desconexão sem JSON (código 1) marca 'incerta' e sai 15 (nunca 'impedida'!)
+rm -f "$REL" "$STATE/orq.log"
+touch "$STATE/prompt_disconnect"
+assert_case "S3 R3: desconexão sem JSON grava status incerta (saída 15)" 15 ocioso_sem_relatorio envio_incerto \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-disc
+if grep -q -- "--status incerta" "$STATE/orq.log"; then
+  echo "ok   S3 R3: desconexão sem JSON gravou --status incerta na Central"
+else
+  echo "FAIL S3 R3: esperava --status incerta no orq.log"
+  falhas=$((falhas + 1))
+fi
+rm -f "$STATE/prompt_disconnect"
+
+# 17. S6 R3: 5+ falhas consecutivas de process-info com agent get saudável emitem herdr-indisponivel (8)!
+rm -f "$REL"
+touch "$STATE/procinfo_falha"
+rc_s6=0
+out_s6=$("$ESPERA" "exec1=$REL" --sair-pos-background --intervalo-s 1 --limite-s 12 --parado-s 60 2>&1) || rc_s6=$?
+rm -f "$STATE/procinfo_falha"
+if [ "$rc_s6" -eq 8 ] && grep -q "sinal=herdr-indisponivel" <<<"$out_s6"; then
+  echo "ok   S6 R3: falhas de process-info acumulam em contador próprio e emitem herdr-indisponivel (8)"
+else
+  echo "FAIL S6 R3: esperava saída 8 herdr-indisponivel, veio rc=$rc_s6 out=$out_s6"
+  falhas=$((falhas + 1))
+fi
+
+# 18. espera-onda.sh com --sha/--rodada rejeita relatório de outro SHA e sai em pos-background (11)
 cat >"$REL" <<'EOF'
 # Relatório R5
 Rodada: 5

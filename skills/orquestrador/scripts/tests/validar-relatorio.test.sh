@@ -102,6 +102,33 @@ cat >"$TMP/real_r1.md" <<'EOF'
 EOF
 check "S1: relatório real R1 com tabela e narrativa 'em andamento' é aceito" 0 ok --arquivo "$TMP/real_r1.md" --rodada 1 --sha f85b1800678e67f7b5e1429b150caf96786d0059
 
+# 10. S1 R3 regressão: 'Testes: aguardando testes' DEVE ser rejeitado como incompleto!
+cat >"$TMP/aguardando.md" <<'EOF'
+# Entrega R2
+SHA: dd3bb69
+Testes: aguardando testes
+EOF
+check "S1 R3: Testes aguardando testes é rejeitado" 1 incompleto --arquivo "$TMP/aguardando.md" --rodada 2 --sha dd3bb69
+
+# 11. S1 R3 regressão: seção '## Testes' vazia DEVE ser rejeitada como incompleto!
+cat >"$TMP/secao_vazia.md" <<'EOF'
+# Entrega R2
+SHA: dd3bb69
+## Testes
+EOF
+check "S1 R3: seção ## Testes vazia é rejeitada" 1 incompleto --arquivo "$TMP/secao_vazia.md" --rodada 2 --sha dd3bb69
+
+# 12. S1 R3 regressão: coluna Base da tabela NÃO pode casar como SHA Head!
+cat >"$TMP/tabela_base.md" <<'EOF'
+# Entrega R2
+| PR | SHA Head | Base |
+| --- | --- | --- |
+| orq#78 | aaaaaaa | dd3bb69 |
+## Testes
+- go test -race ./... passou
+EOF
+check "S1 R3: coluna Base da tabela não libera SHA Head" 1 sha_divergente --arquivo "$TMP/tabela_base.md" --rodada 2 --sha dd3bb69
+
 if [ "$falhas" -gt 0 ]; then
   echo "FALHOU: $falhas caso(s)"
   exit 1

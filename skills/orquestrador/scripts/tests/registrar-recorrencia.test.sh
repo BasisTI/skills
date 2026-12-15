@@ -29,10 +29,18 @@ if [ "$1" = "us" ] && [ "$2" = "achado" ]; then
   n=$(cat "$TEST_STATE/count" 2>/dev/null || echo 0)
   n=$((n + 1))
   echo "$n" >"$TEST_STATE/count"
+  # Extrai --pr e normaliza (remove /files) como a Central real faz
+  pr_raw=""
+  prev=""
+  for a in "$@"; do
+    [ "$prev" = "--pr" ] && pr_raw="$a"
+    prev="$a"
+  done
+  pr_norm=$(printf '%s' "$pr_raw" | sed -E 's#(/pull/[0-9]+)/.*$#\1#')
   acao="corrigir_caso"
   [ "$n" -eq 2 ] && acao="corrigir_classe_com_matriz"
   [ "$n" -ge 3 ] && acao="interromper_e_decidir"
-  printf '{"achado":{"rodada":%d,"classe_causa":"aceite_indevido_ci"},"avaliacao":{"ocorrencias_rodadas":%d,"acao":"%s","variantes_anteriores":["r1: checks homonimos","r3: resposta parcial","r5: reinicio"],"modelos_envolvidos":["gemini-4-neon-medium","claude-opus-5-5"]}}\n' "$n" "$n" "$acao"
+  printf '{"achado":{"rodada":%d,"ciclo":1,"pr_url":"%s","classe_causa":"aceite_indevido_ci"},"avaliacao":{"pr_url":"%s","ocorrencias_rodadas":%d,"acao":"%s","variantes_anteriores":["r1: checks homonimos","r3: resposta parcial","r5: reinicio"],"modelos_envolvidos":["gemini-4-neon-medium","claude-opus-5-5"]}}\n' "$n" "$pr_norm" "$pr_norm" "$n" "$acao"
   exit 0
 fi
 exit 1
@@ -85,6 +93,16 @@ if [ -f "$arq5" ] && [ "$arq5" != "$arq" ] && [ "$(ls -1 "$PEND_DIR"/*.md | wc -
   echo "ok   S5: PR #76 de outro repositório gera arquivo de pendência distinto (sem colisão)"
 else
   echo "FAIL S5: colisão de slug entre BasisTI/orq#76 e BasisTI/skills#76 ($arq vs $arq5)"
+  falhas=$((falhas + 1))
+fi
+
+# S5 R3: URL com sufixo /files normalizada pela API gera EXATAMENTE o mesmo arquivo (sem duplicar!)
+out_files=$("$SCRIPT" --us orq/143 --rodada 5 --pr https://github.com/BasisTI/orq/pull/76/files --classe aceite_indevido_ci --severidade bloqueante --variante "var-files" --pendencias-dir "$PEND_DIR")
+arq_files=$(jq -r '.pendencia_arquivo' <<<"$out_files")
+if [ "$arq_files" = "$arq" ] && [ "$(ls -1 "$PEND_DIR"/*.md | wc -l)" -eq 2 ]; then
+  echo "ok   S5 R3: URL com /files usa identidade canônica da API e preserva arquivo único"
+else
+  echo "FAIL S5 R3: URL com /files gerou arquivo diferente ($arq_files vs $arq)"
   falhas=$((falhas + 1))
 fi
 

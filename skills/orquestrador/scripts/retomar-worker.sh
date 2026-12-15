@@ -158,14 +158,24 @@ if [ "$st" = "working" ]; then
   exit 10
 fi
 
-# S2 variante 1: se --pane foi informado e o pane real do agente no Herdr diverge (ou está vazio), recusa!
+# S2 variante 1: se --pane foi informado e o pane real do agente no Herdr diverge (ou está vazio),
+# registra impedimento na Central (se não dry-run) e recusa envio!
 if [ -n "$PANE" ] && [ "$st" != "sumiu" ] && [ "$st" != "falhou" ]; then
   if [ -z "$pane_obs" ] || [ "$pane_obs" != "$PANE" ]; then
+    if [ "$DRY_RUN" -eq 0 ]; then
+      imp_args=(us retomada solicitar "$US" --chave "$CHAVE" --rodada "$RODADA" --modo "$MODO" --motivo "pane_divergente_herdr" --status-pane falhou --pane "${pane_obs:-$PANE}" --max-tentativas "$MAX_TENTATIVAS" --output json)
+      [ -n "$RESERVA" ] && imp_args+=(--reserva "$RESERVA")
+      [ -n "$GERACAO" ] && imp_args+=(--geracao "$GERACAO")
+      orq "${imp_args[@]}" >/dev/null 2>&1 || true
+    fi
     emitir ocioso_sem_relatorio impedimento "pane observado no Herdr (${pane_obs:-vazio}) diverge do pane autorizado ($PANE); nenhum prompt enviado" \
       --arg agente "$AGENTE" --arg us "$US" --arg pane_esperado "$PANE" --arg pane_observado "$pane_obs" --arg impedimento "pane_divergente_herdr" --argjson bloqueia_apenas_us true
     exit 14
   fi
 fi
+
+# S2: fixa o pane alvo efetivo (mesmo quando --pane foi omitido) para detectar mudança de alvo antes do envio!
+pane_alvo="${PANE:-$pane_obs}"
 
 # 3. Processos em segundo plano (S2 variante 2: exige observação positiva sem_filhos; erro de leitura = incerteza!)
 if [ "$st" = "idle" ] || [ "$st" = "done" ]; then
@@ -176,6 +186,13 @@ if [ "$st" = "idle" ] || [ "$st" = "done" ]; then
       --arg agente "$AGENTE" --arg us "$US" --arg relatorio_motivo "$rel_motivo" --argjson filhos "$(jq -c '.filhos // []' <<<"$f_out")"
     exit 11
   elif [ "$f_rc" -ne 0 ]; then
+    if [ "$DRY_RUN" -eq 0 ]; then
+      imp_args=(us retomada solicitar "$US" --chave "$CHAVE" --rodada "$RODADA" --modo "$MODO" --motivo "observacao_filhos_incerta" --status-pane falhou --max-tentativas "$MAX_TENTATIVAS" --output json)
+      [ -n "$RESERVA" ] && imp_args+=(--reserva "$RESERVA")
+      [ -n "$GERACAO" ] && imp_args+=(--geracao "$GERACAO")
+      [ -n "$pane_alvo" ] && imp_args+=(--pane "$pane_alvo")
+      orq "${imp_args[@]}" >/dev/null 2>&1 || true
+    fi
     emitir ocioso_sem_relatorio impedimento "observação de processos em segundo plano falhou (código $f_rc); retomada bloqueada por incerteza" \
       --arg agente "$AGENTE" --arg us "$US" --arg impedimento "observacao_filhos_incerta" --argjson bloqueia_apenas_us true
     exit 14
@@ -264,14 +281,14 @@ if [ "$tem_pend2" -gt 0 ]; then
   exit 12
 fi
 
-# Revalida pane, estado e ausência de filhos imediatamente antes de transmitir
+# Revalida pane alvo (mesmo quando --pane não foi passado!), estado e ausência de filhos imediatamente antes de transmitir
 cod2=0
 est_json2=$("$WORKERS" estado "$AGENTE" 2>/dev/null) || cod2=$?
 pane_obs2=$(jq -r '.pane // ""' <<<"${est_json2:-{}}" 2>/dev/null || true)
-if [ -n "$PANE" ] && [ "$pane_obs2" != "$PANE" ]; then
+if [ -n "$pane_alvo" ] && [ "$pane_obs2" != "$pane_alvo" ]; then
   orq us retomada atualizar "$US" --chave "$CHAVE" --status impedida --impedimento "pane_mudou_no_envio" --output json >/dev/null 2>&1 || true
-  emitir ocioso_sem_relatorio impedimento "pane mudou antes do envio ($pane_obs2 != $PANE); prompt não enviado" \
-    --arg agente "$AGENTE" --arg us "$US" --arg impedimento "pane_mudou_no_envio" --argjson bloqueia_apenas_us true
+  emitir ocioso_sem_relatorio impedimento "pane mudou antes do envio (${pane_obs2:-vazio} != $pane_alvo); prompt não enviado" \
+    --arg agente "$AGENTE" --arg us "$US" --arg pane_esperado "$pane_alvo" --arg pane_observado "$pane_obs2" --arg impedimento "pane_mudou_no_envio" --argjson bloqueia_apenas_us true
   exit 14
 fi
 if [ "$cod2" -eq 0 ]; then
@@ -300,6 +317,31 @@ elif [ "$f_rc2" -ne 0 ]; then
   exit 14
 fi
 
+# S2: revalida na Central no instante imediatamente anterior ao envio se a reserva de agente,
+# pane e autorização continuam válidos (ex.: reserva liberada entre autorização e envio!).
+pre_args=(us retomada solicitar "$US" --chave "$CHAVE" --rodada "$RODADA" --confirmar-pre-envio --output json)
+[ -n "$PAPEL" ] && pre_args+=(--papel "$PAPEL")
+[ -n "$RESERVA" ] && pre_args+=(--reserva "$RESERVA")
+[ -n "$GERACAO" ] && pre_args+=(--geracao "$GERACAO")
+[ -n "$pane_obs2" ] && pre_args+=(--pane "$pane_obs2")
+if pre_out=$(orq "${pre_args[@]}" 2>/dev/null); then
+  pre_ok=$(jq -r '.autorizada // false' <<<"$pre_out" 2>/dev/null || echo "false")
+  pre_acao=$(jq -r '.acao // ""' <<<"$pre_out" 2>/dev/null || echo "")
+  pre_imp=$(jq -r '.impedimento // "autorizacao_perdida_no_envio"' <<<"$pre_out" 2>/dev/null || echo "autorizacao_perdida_no_envio")
+  if [ "$pre_ok" != "true" ]; then
+    if [ "$pre_acao" = "aguardar_decisao" ]; then
+      orq us retomada atualizar "$US" --chave "$CHAVE" --status cancelada --impedimento "$pre_imp" --output json >/dev/null 2>&1 || true
+      emitir espera_decisao aguardar_decisao "decisão/pendência aberta antes do envio ($pre_imp); retomada cancelada sem enviar prompt" \
+        --arg agente "$AGENTE" --arg us "$US" --arg impedimento "$pre_imp"
+      exit 12
+    fi
+    orq us retomada atualizar "$US" --chave "$CHAVE" --status impedida --impedimento "$pre_imp" --output json >/dev/null 2>&1 || true
+    emitir ocioso_sem_relatorio impedimento "autorização ou reserva deixou de ser válida antes do envio ($pre_imp); prompt não enviado" \
+      --arg agente "$AGENTE" --arg us "$US" --arg impedimento "$pre_imp" --argjson bloqueia_apenas_us true
+    exit 14
+  fi
+fi
+
 # 7. Envio único do prompt na mesma sessão
 if [ -z "$PROMPT" ]; then
   PROMPT="As tarefas em segundo plano encerraram e o relatório válido da rodada R${RODADA} ainda não foi gravado em ${RELATORIO}. Colete o resultado final, valide o SHA ${SHA:-atual} e conclua a entrega gravando o relatório completo."
@@ -314,16 +356,18 @@ if [ "$p_rc" -eq 0 ]; then
   exit 0
 fi
 
-# S3: diferencia timeout incerto (código 3: pode ter sido entregue!) de recusa comprovada antes do envio (4/5)
+# S3: SOMENTE recusas comprovadamente anteriores à transmissão (4=recusado_bloqueado, 5=sumiu)
+# liberam a trava como 'impedida'. Timeout (3) ou perda de conexão/erro sem recusa estruturada (1)
+# são tratados como 'incerta' para impedir reenvio duplicado!
 imp_envio=$(jq -r '.sinal // "falha_envio"' <<<"$p_out" 2>/dev/null || echo "falha_envio")
-if [ "$p_rc" -eq 3 ]; then
-  orq us retomada atualizar "$US" --chave "$CHAVE" --status incerta --impedimento "timeout_nao_confirmado" --output json >/dev/null 2>&1 || true
-  emitir ocioso_sem_relatorio envio_incerto "timeout sem confirmação ao retomar $AGENTE; tentativa mantida como incerta para impedir reenvio duplicado" \
-    --arg agente "$AGENTE" --arg us "$US" --arg chave "$CHAVE" --arg impedimento "timeout_nao_confirmado" --argjson bloqueia_apenas_us true
-  exit 15
+if [ "$p_rc" -eq 4 ] || [ "$p_rc" -eq 5 ]; then
+  orq us retomada atualizar "$US" --chave "$CHAVE" --status impedida --impedimento "recusa_pre_envio:${imp_envio}" --output json >/dev/null 2>&1 || true
+  emitir ocioso_sem_relatorio impedimento "recusa anterior à transmissão em $AGENTE ($imp_envio); impedimento registrado e demais US seguem" \
+    --arg agente "$AGENTE" --arg us "$US" --arg impedimento "recusa_pre_envio:${imp_envio}" --argjson bloqueia_apenas_us true
+  exit 14
 fi
 
-orq us retomada atualizar "$US" --chave "$CHAVE" --status impedida --impedimento "falha_prompt:${imp_envio}" --output json >/dev/null 2>&1 || true
-emitir ocioso_sem_relatorio impedimento "falha ao retomar sessão $AGENTE ($imp_envio); impedimento registrado e demais US seguem" \
-  --arg agente "$AGENTE" --arg us "$US" --arg impedimento "falha_prompt:${imp_envio}" --argjson bloqueia_apenas_us true
-exit 14
+orq us retomada atualizar "$US" --chave "$CHAVE" --status incerta --impedimento "envio_incerto:${imp_envio}" --output json >/dev/null 2>&1 || true
+emitir ocioso_sem_relatorio envio_incerto "perda de confirmação ao retomar $AGENTE ($imp_envio, código $p_rc); tentativa mantida como incerta para impedir reenvio duplicado" \
+  --arg agente "$AGENTE" --arg us "$US" --arg chave "$CHAVE" --arg impedimento "envio_incerto:${imp_envio}" --argjson bloqueia_apenas_us true
+exit 15

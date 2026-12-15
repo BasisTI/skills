@@ -193,7 +193,8 @@ com_filho=()  # 1 quando a contagem de parado em curso é a do background
 pos_bg_desde=()
 fim_testes_utc=()
 falhas=()
-for ((i = 0; i < n; i++)); do parado_desde+=(0); com_filho+=(0); pos_bg_desde+=(0); fim_testes_utc+=(""); falhas+=(0); done
+falhas_filhos=()  # S6: contador separado para falhas de process-info/filhos (não zerado por agent get saudável)
+for ((i = 0; i < n; i++)); do parado_desde+=(0); com_filho+=(0); pos_bg_desde+=(0); fim_testes_utc+=(""); falhas+=(0); falhas_filhos+=(0); done
 falhas_pend=0
 falhas_mr=0
 erro_pend=""
@@ -294,6 +295,7 @@ while :; do
       com_filho[i]=0
       pos_bg_desde[i]=0
       fim_testes_utc[i]=""
+      falhas_filhos[i]=0
       continue
     fi
 
@@ -318,14 +320,17 @@ while :; do
     saida_filhos=$(chamar "$WORKERS" filhos "${AGENTES[$i]}" 2>/dev/null) && cod=0 || cod=$?
     if [ "$cod" -eq 10 ]; then
       bg=1
+      falhas_filhos[i]=0
       pids=$(jq -r '[.filhos[]? | "\(.nome)(\(.pid))"] | join(" ")' <<<"$saida_filhos" 2>/dev/null || true)
-    elif [ "$cod" -ne 0 ]; then
-      # Em --sair-pos-background ou quando já havia filho ativo, falha de leitura é incerteza
-      # (não pode emitir pos-background nem derrubar com_filho).
+    elif [ "$cod" -eq 0 ]; then
+      falhas_filhos[i]=0
+    else
+      # S2/S6: em --sair-pos-background ou quando já havia filho ativo, falha de leitura é incerteza
+      # e acumula em contador próprio (não zerado por agent get saudável!).
       if [ "$SAIR_POS_BG" -eq 1 ] || [ "${com_filho[$i]}" -eq 1 ]; then
-        falhas[i]=$((falhas[i] + 1))
-        printf 'espera-onda: aviso=observacao_incerta agente=%s filhos_codigo=%s\n' "${AGENTES[$i]}" "$cod"
-        if [ "${falhas[$i]}" -ge "$FALHAS_MAX" ]; then
+        falhas_filhos[i]=$((falhas_filhos[i] + 1))
+        printf 'espera-onda: aviso=observacao_incerta agente=%s filhos_codigo=%s falhas=%s\n' "${AGENTES[$i]}" "$cod" "${falhas_filhos[$i]}"
+        if [ "${falhas_filhos[$i]}" -ge "$FALHAS_MAX" ]; then
           fim 8 herdr-indisponivel "observação de filhos de ${AGENTES[$i]} falhou $FALHAS_MAX voltas seguidas (último código $cod)"
         fi
         continue
