@@ -37,10 +37,11 @@ if [ "$1" = "us" ] && [ "$2" = "achado" ]; then
     prev="$a"
   done
   pr_norm=$(printf '%s' "$pr_raw" | sed -E 's#(/pull/[0-9]+)/.*$#\1#')
+  seq=$(cat "$TEST_STATE/esc_seq" 2>/dev/null || echo 1)
   acao="corrigir_caso"
   [ "$n" -eq 2 ] && acao="corrigir_classe_com_matriz"
   [ "$n" -ge 3 ] && acao="interromper_e_decidir"
-  printf '{"achado":{"rodada":%d,"ciclo":1,"pr_url":"%s","classe_causa":"aceite_indevido_ci"},"avaliacao":{"pr_url":"%s","ocorrencias_rodadas":%d,"acao":"%s","variantes_anteriores":["r1: checks homonimos","r3: resposta parcial","r5: reinicio"],"modelos_envolvidos":["gemini-4-neon-medium","claude-opus-5-5"]}}\n' "$n" "$pr_norm" "$pr_norm" "$n" "$acao"
+  printf '{"achado":{"rodada":%d,"ciclo":1,"pr_url":"%s","classe_causa":"aceite_indevido_ci"},"avaliacao":{"pr_url":"%s","ocorrencias_rodadas":%d,"acao":"%s","variantes_anteriores":["r1: checks homonimos","r3: resposta parcial","r5: reinicio"],"modelos_envolvidos":["gemini-4-neon-medium","claude-opus-5-5"],"decisao_unica":{"sequencia":%d,"escalada_codigo":"esc-orq-143-c1-abc123-aceite_indevido_ci-e%d"}}}\n' "$n" "$pr_norm" "$pr_norm" "$n" "$acao" "$seq" "$seq"
   exit 0
 fi
 exit 1
@@ -124,6 +125,19 @@ else
   echo "FAIL reabertura PR aprovada: rc=$rc_re out=$out_re"
   falhas=$((falhas + 1))
 fi
+
+# S5 R4 (reaberta): episódio 2 (sequencia=2) gera NOVO arquivo distinto do episódio 1 e inclui escalada_codigo!
+rm -f "$STATE/pr_aprovada"
+echo 2 >"$STATE/esc_seq"
+out_e2=$("$SCRIPT" --us orq/143 --rodada 6 --pr https://github.com/BasisTI/orq/pull/76 --classe aceite_indevido_ci --severidade bloqueante --variante "nova escalada" --pendencias-dir "$PEND_DIR")
+arq_e2=$(jq -r '.pendencia_arquivo' <<<"$out_e2")
+if [ -f "$arq_e2" ] && [ "$arq_e2" != "$arq" ] && grep -q "esc-orq-143-c1-abc123-aceite_indevido_ci-e2" "$arq_e2"; then
+  echo "ok   S5 R4: nova escalada (episódio 2) gera arquivo próprio com escalada_codigo distinto"
+else
+  echo "FAIL S5 R4: esperava arquivo distinto com escalada_codigo e2 ($arq vs $arq_e2)"
+  falhas=$((falhas + 1))
+fi
+echo 1 >"$STATE/esc_seq"
 
 if [ "$falhas" -gt 0 ]; then
   echo "FALHOU: $falhas caso(s)"

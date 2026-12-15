@@ -2,19 +2,20 @@
 """Valida o relatório de entrega de um worker por identidade de entrega (rodada, SHA, completude e data) (US #145).
 
 Uso:
-  validar-relatorio.py --arquivo <caminho> [--sha <sha>] [--rodada <n>] [--inicio-epoch <ts>]
+  validar-relatorio.py --arquivo <caminho> [--sha <sha>] [--rodada <n>] [--pr <pr>] [--repo <repo>] [--inicio-epoch <ts>]
 
-Regras (S1 — R3):
+Regras (S1 — R4):
 - Extrai rodada apenas de cabeçalho/metadado explícito de entrega (`Rodada: N`, `- **Rodada:** N`,
   ou título H1 `# ... R<N>`), ignorando linhas de base ou histórico.
 - Extrai SHA apenas de campos explícitos de entrega (`SHA:`, `SHA Head:`, `Commit:`) ou, em tabelas
   Markdown, EXCLUSIVAMENTE das colunas de entrega (`SHA`, `SHA Head`, `Commit`, `Head`), ignorando
-  colunas de `Base` / `Anterior` / `Origin`.
+  colunas de `Base` / `Anterior` / `Origin`. Quando `--pr` ou `--repo` é informado, vincula o SHA
+  estritamente à linha da PR/repositório alvo (impedindo que o SHA de outra PR libere a entrega).
 - Rejeita marcadores de incompleto (`aguardando testes`, `em andamento`, `pendente`, `rascunho`,
-  `incompleto`, `todo`) em qualquer campo de `status`, `estado`, `situação`, `testes`, `evidências`,
-  `resultado`, `veredito` ou `conclusão`, preservando menções narrativas em documentação/bullets.
+  `incompleto`, `todo`) em campos de entrega ou dentro de seções `## Testes`/`## Evidências`,
+  respeitando negações explícitas de conclusão (`nenhum teste pendente`, `sem pendências`, `0 pendentes`).
 - Exige evidência/conclusão efetivamente preenchida (campo com conteúdo real ou seção `## Testes`/
-  `## Evidências`/`## Resultado`/`## Entregas` com pelo menos 1 linha de conteúdo real).
+  `## Evidências`/`## Resultado`/`## Entregas` com pelo menos 1 linha de conteúdo real concluído).
 
 Saída: sempre um objeto JSON numa linha.
 Códigos de saída:
@@ -50,11 +51,35 @@ CAMPO_INCOMPLETO_RE = re.compile(
     r"(?im)^\s*(?:[-*]\s*)?(?:\*\*)?(?:status|estado|situa[çc][ãa]o|testes|evid[êe]ncias|resultado|veredito|conclus[ãa]o)(?:\*\*)?\s*[:=-]\s*(.*)$"
 )
 INCOMPLETO_VALOR_RE = re.compile(
-    r"(?i)\b(aguardando testes|em andamento|incompleto|rascunho|pendente de preenchimento|pendente|todo)\b"
+    r"(?i)\b(aguardando testes|ainda em andamento|em andamento|incompleto|rascunho|pendente de preenchimento|pendente|todo|tbd)\b"
+)
+NEGACAO_INCOMPLETO_RE = re.compile(
+    r"(?i)\b(?:nenhum|nenhuma|sem|zero|0)\s+(?:[a-zà-ÿ0-9_-]+\s+){0,2}(?:pendentes?|pend[êe]ncias?|incompletos?|em andamento|aguardando|todo|rascunhos?)\b"
 )
 LINHA_INCOMPLETA_RE = re.compile(
     r"(?im)^\s*(?:\[incompleto\]|todo:|pendente de preenchimento)\b"
 )
+
+PR_URL_RE = re.compile(r"(?i)https?://[^/\s]+/(?:[^/\s]+/)*([^/\s]+)/(?:pull|-/merge_requests)/([0-9]+)")
+PR_CURTA_RE = re.compile(r"(?i)(?:^|[^a-z0-9_/-])([a-z0-9_.-]+)#([0-9]+)\b")
+
+
+def contem_marcador_incompleto(texto: str) -> bool:
+    limpo = NEGACAO_INCOMPLETO_RE.sub(" ", texto)
+    return bool(INCOMPLETO_VALOR_RE.search(limpo))
+
+
+def extrair_pr_alvo(pr_spec: str) -> tuple[str, str]:
+    s = pr_spec.strip().lower()
+    if not s:
+        return ("", "")
+    m = PR_URL_RE.search(s)
+    if m:
+        return (m.group(1).lower(), m.group(2))
+    m2 = PR_CURTA_RE.search(s)
+    if m2:
+        return (m2.group(1).lower(), m2.group(2))
+    return ("", "")
 
 SECAO_EVIDENCIA_RE = re.compile(
     r"(?i)^#+\s*.*(?:evid[êe]ncias|testes|entregas|resumo|veredito|resultado|crit[ée]rios|corre[çc][õo]es)"
@@ -102,9 +127,50 @@ def split_celulas_tabela(ln: str) -> list[str]:
     return [c.strip() for c in s.split("|")]
 
 
-def extrair_shas_entrega(linhas: list[str]) -> list[str]:
+def extrair_shas_entrega(linhas: list[str], pr_alvo: str = "", repo_alvo: str = "") -> list[str]:
+    alvo_repo, alvo_num = extrair_pr_alvo(pr_alvo)
+    if not alvo_repo and repo_alvo:
+        alvo_repo = repo_alvo.strip().lower()
+
     encontrados: list[str] = []
     cols_sha: list[int] | None = None
+    cols_id: list[int] = []
+    linhas_tabela_atual: list[tuple[str, list[str]]] = []
+
+    def finalizar_tabela() -> None:
+        nonlocal linhas_tabela_atual
+        if not linhas_tabela_atual:
+            return
+        if alvo_repo or alvo_num:
+            casadas: list[str] = []
+            alguma_linha_identificada = False
+            for id_txt, shas_ln in linhas_tabela_atual:
+                id_lower = id_txt.lower()
+                r_ln, n_ln = extrair_pr_alvo(id_lower)
+                if r_ln or n_ln:
+                    alguma_linha_identificada = True
+                if alvo_repo and alvo_num:
+                    if (r_ln == alvo_repo and n_ln == alvo_num) or (
+                        alvo_repo in id_lower and f"#{alvo_num}" in id_lower
+                    ):
+                        casadas.extend(shas_ln)
+                elif alvo_repo:
+                    # Casa repo exato na coluna de PR/Repositório (ex.: `BasisTI/orq`, `orq#78`, `orq`)
+                    if r_ln == alvo_repo or re.search(
+                        rf"(?i)(?:^|[^a-z0-9_-]){re.escape(alvo_repo)}(?:$|[^a-z0-9_-])", id_lower
+                    ):
+                        casadas.extend(shas_ln)
+                        alguma_linha_identificada = True
+            if alguma_linha_identificada:
+                encontrados.extend(casadas)
+            else:
+                for _, shas_ln in linhas_tabela_atual:
+                    encontrados.extend(shas_ln)
+        else:
+            for _, shas_ln in linhas_tabela_atual:
+                encontrados.extend(shas_ln)
+        linhas_tabela_atual = []
+
     for ln in linhas:
         st = ln.strip()
         if "|" in st and st.startswith("|"):
@@ -115,23 +181,33 @@ def extrair_shas_entrega(linhas: list[str]) -> list[str]:
             if cols_sha is None:
                 # Verifica se é cabeçalho de tabela com coluna de SHA/Commit de entrega (excluindo Base)
                 indices = []
+                id_indices = []
                 for idx, col in enumerate(celulas):
                     cl = col.lower()
                     if any(b in cl for b in ("base", "anterior", "origin", "merge-base")):
                         continue
                     if any(k in cl for k in ("sha", "commit", "head")):
                         indices.append(idx)
+                    elif any(k in cl for k in ("reposit", "repo", "pr", "mr", "projeto")):
+                        id_indices.append(idx)
                 if indices:
                     cols_sha = indices
+                    cols_id = id_indices
                 continue
             # Linha de dados da tabela: extrai SOMENTE das colunas de SHA Head/Commit!
+            shas_ln: list[str] = []
             for idx in cols_sha:
                 if idx < len(celulas):
                     for m in SHA_HEX_RE.finditer(celulas[idx]):
-                        encontrados.append(m.group(1).lower())
+                        shas_ln.append(m.group(1).lower())
+            id_txt = " ".join(celulas[i] for i in cols_id if i < len(celulas))
+            linhas_tabela_atual.append((id_txt, shas_ln))
             continue
         else:
+            if cols_sha is not None:
+                finalizar_tabela()
             cols_sha = None
+            cols_id = []
 
         if BASE_OU_HISTORICO_RE.search(ln):
             continue
@@ -139,19 +215,23 @@ def extrair_shas_entrega(linhas: list[str]) -> list[str]:
         if m_field:
             for m in SHA_HEX_RE.finditer(m_field.group(1)):
                 encontrados.append(m.group(1).lower())
+
+    if cols_sha is not None:
+        finalizar_tabela()
     return encontrados
 
 
 def tem_evidencia_preenchida(linhas: list[str]) -> bool:
-    # 1. Campo explícito preenchido com valor real (não vazio nem placeholder)
+    # 1. Campo explícito preenchido com valor real concluído (não vazio nem placeholder/em andamento)
     for ln in linhas:
         m = CAMPO_EVIDENCIA_RE.match(ln)
         if m:
             val = m.group(1).strip(" `*-_")
-            if val and not INCOMPLETO_VALOR_RE.search(val):
+            if val and not contem_marcador_incompleto(val):
                 return True
-    # 2. Seção ## Evidências / ## Testes / ... com pelo menos 1 linha de conteúdo real
-    # (incluindo conteúdo dentro de subseções ### pertencentes à mesma seção)
+    # 2. Seção ## Evidências / ## Testes / ... com pelo menos 1 linha de conteúdo real concluído
+    # (incluindo conteúdo dentro de subseções ### pertencentes à mesma seção).
+    # S1 R4: texto de execução em andamento ("Testes ainda em andamento.") NÃO conta como evidência concluída!
     nivel_secao = 0
     for ln in linhas:
         st = ln.strip()
@@ -163,7 +243,7 @@ def tem_evidencia_preenchida(linhas: list[str]) -> bool:
                 nivel_secao = 0
             continue
         if nivel_secao > 0 and st and not st.startswith("<!--"):
-            if not INCOMPLETO_VALOR_RE.fullmatch(st.strip(" -*`")):
+            if not contem_marcador_incompleto(st):
                 return True
     return False
 
@@ -173,6 +253,8 @@ def main() -> None:
     p.add_argument("--arquivo", required=True, help="caminho do relatório")
     p.add_argument("--sha", default="", help="SHA esperado da rodada (7 a 40 hex)")
     p.add_argument("--rodada", type=int, default=0, help="número da rodada esperada (>= 1)")
+    p.add_argument("--pr", default="", help="PR/MR alvo (URL ou repo#num) para vincular SHA na tabela")
+    p.add_argument("--repo", default="", help="repositório alvo (ex.: orq) para vincular SHA na tabela")
     p.add_argument("--inicio-epoch", type=int, default=0, help="epoch mínimo de modificação do relatório")
     try:
         args = p.parse_args()
@@ -227,7 +309,7 @@ def main() -> None:
 
     for m in CAMPO_INCOMPLETO_RE.finditer(texto):
         val = m.group(1).strip()
-        if not val or INCOMPLETO_VALOR_RE.search(val):
+        if not val or contem_marcador_incompleto(val):
             emit({"valido": False, "motivo": "incompleto", "detalhe": f"campo de entrega incompleto: {val or 'vazio'}"}, 1)
 
     if not tem_evidencia_preenchida(linhas_raw):
@@ -248,7 +330,7 @@ def main() -> None:
                 1,
             )
 
-    shas_encontrados = extrair_shas_entrega(linhas_raw)
+    shas_encontrados = extrair_shas_entrega(linhas_raw, pr_alvo=args.pr, repo_alvo=args.repo)
     sha_ok = None
     if args.sha:
         if not shas_encontrados:

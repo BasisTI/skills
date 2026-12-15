@@ -139,6 +139,43 @@ SHA: 8ae06ff
 EOF
 check "S1 R3: seção ## Testes com subseção ### preenchida é aceita" 0 ok --arquivo "$TMP/subsecao_ok.md" --rodada 3 --sha 8ae06ff
 
+# 14. S1 R4 (trocado): tabela com orq#78 = aaaaaaa e skills#101 = f85b180 NÃO libera orq#78 para f85b180!
+cat >"$TMP/trocado.md" <<'EOF'
+# Relatório R3
+- Rodada: 3
+
+| Repositório | PR | SHA Head |
+| --- | --- | --- |
+| BasisTI/orq | orq#78 | aaaaaaa |
+| BasisTI/skills | skills#101 | f85b180 |
+
+## Testes
+- go test -race ./...: PASS
+EOF
+check "S1 R4: SHA de skills#101 na tabela não libera orq#78 (--pr)" 1 sha_divergente --arquivo "$TMP/trocado.md" --rodada 3 --sha f85b180 --pr orq#78
+check "S1 R4: SHA de skills#101 na tabela não libera --repo orq" 1 sha_divergente --arquivo "$TMP/trocado.md" --rodada 3 --sha f85b180 --repo orq
+check "S1 R4: SHA de skills#101 na tabela libera --pr skills#101" 0 ok --arquivo "$TMP/trocado.md" --rodada 3 --sha f85b180 --pr skills#101
+
+# 15. S1 R4 (parcial): seção ## Testes apenas com 'Testes ainda em andamento.' DEVE ser rejeitada!
+cat >"$TMP/parcial.md" <<'EOF'
+# Relatório R3
+Rodada: 3
+SHA: 8ae06ff
+
+## Testes
+Testes ainda em andamento.
+EOF
+check "S1 R4: seção ## Testes apenas 'Testes ainda em andamento.' é rejeitada" 1 incompleto --arquivo "$TMP/parcial.md" --rodada 3 --sha 8ae06ff
+
+# 16. S1 R4 (regressão inversa): 'Testes: todos passaram, nenhum teste pendente' DEVE ser aceito!
+cat >"$TMP/negacao_ok.md" <<'EOF'
+# Relatório R3
+Rodada: 3
+SHA: 8ae06ff
+Testes: todos passaram, nenhum teste pendente
+EOF
+check "S1 R4: 'Testes: todos passaram, nenhum teste pendente' é aceito" 0 ok --arquivo "$TMP/negacao_ok.md" --rodada 3 --sha 8ae06ff
+
 if [ "$falhas" -gt 0 ]; then
   echo "FALHOU: $falhas caso(s)"
   exit 1

@@ -99,6 +99,19 @@ Evidências: concluído no instante
 R
   fi
   if printf '%s\n' "$*" | grep -q -- "--confirmar-pre-envio"; then
+    if [ -f "$TEST_STATE/falha_pre_envio" ]; then
+      echo "pre_indisponivel" >&2
+      exit 1
+    fi
+    if [ -f "$TEST_STATE/relatorio_no_pre_envio" ]; then
+      rel_dest=$(cat "$TEST_STATE/relatorio_no_pre_envio")
+      cat >"$rel_dest" <<'RELEOF'
+# Relatório R6
+Rodada: 6
+SHA: 0bc4805
+Evidências: gravado durante pre-envio
+RELEOF
+    fi
     if [ -f "$TEST_STATE/reserva_liberada_no_meio" ]; then
       echo '{"autorizada":false,"acao":"impedimento","impedimento":"reserva_encerrada","bloqueia_apenas_us":true}'
       exit 0
@@ -128,6 +141,10 @@ R
   exit 0
 fi
 if [ "$1" = "us" ] && [ "$2" = "retomada" ] && [ "$3" = "atualizar" ]; then
+  if [ -f "$TEST_STATE/falha_atualizar" ]; then
+    echo "atualizacao_perdida" >&2
+    exit 1
+  fi
   echo '{"status":"ok"}'
   exit 0
 fi
@@ -360,6 +377,39 @@ else
   echo "FAIL espera-onda.sh pos-background (rc=$rc_esp out=$out_esp)"
   falhas=$((falhas + 1))
 fi
+
+# 19. S2 R4 (falhapre): erro (exit 1) em --confirmar-pre-envio impede envio (zero prompts, saída 14)!
+rm -f "$REL" "$STATE/prompts.log"
+touch "$STATE/falha_pre_envio"
+assert_case "S2 R4: falha em --confirmar-pre-envio impede prompt (saída 14)" 14 ocioso_sem_relatorio impedimento \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-falhapre
+if [ -f "$STATE/prompts.log" ]; then
+  echo "FAIL S2 R4: não deveria enviar prompt após falha de --confirmar-pre-envio"
+  falhas=$((falhas + 1))
+else
+  echo "ok   S2 R4: zero prompts enviados quando --confirmar-pre-envio falhou"
+fi
+rm -f "$STATE/falha_pre_envio"
+
+# 20. S2 R4 (atrasado): relatório válido gravado durante --confirmar-pre-envio evita envio (zero prompts, saída 0)!
+rm -f "$REL" "$STATE/prompts.log"
+echo "$REL" >"$STATE/relatorio_no_pre_envio"
+assert_case "S2 R4: relatório criado durante --confirmar-pre-envio evita prompt" 0 entrega_valida evitada_por_relatorio \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-atrasado
+if [ -f "$STATE/prompts.log" ]; then
+  echo "FAIL S2 R4: não deveria enviar prompt quando relatório apareceu na fronteira"
+  falhas=$((falhas + 1))
+else
+  echo "ok   S2 R4: zero prompts enviados quando relatório apareceu na fronteira do envio"
+fi
+rm -f "$STATE/relatorio_no_pre_envio" "$REL"
+
+# 21. S3 R4 (falhapos): prompt entregue mas falha ao gravar 'enviada' na Central -> saída 15 (não mente sucesso!)
+rm -f "$REL" "$STATE/prompts.log"
+touch "$STATE/falha_atualizar"
+assert_case "S3 R4: falha ao gravar status enviada após prompt devolve saída 15 (envio_incerto)" 15 ocioso_sem_relatorio envio_incerto \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-falhapos
+rm -f "$STATE/falha_atualizar"
 
 if [ "$falhas" -gt 0 ]; then
   echo "FALHOU: $falhas caso(s)"

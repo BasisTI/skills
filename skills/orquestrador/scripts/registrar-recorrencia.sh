@@ -121,14 +121,18 @@ fi
 acao=$(jq -r '.avaliacao.acao // "corrigir_caso"' <<<"$out")
 ocorrencias=$(jq -r '.avaliacao.ocorrencias_rodadas // 1' <<<"$out")
 ciclo=$(jq -r '.achado.ciclo // 1' <<<"$out")
-# S5: usa SEMPRE a URL canônica devolvida pela API (ex.: .../pull/76, sem /files) para derivar slug!
+# S5: usa SEMPRE a URL canônica devolvida pela API (ex.: .../pull/76, sem /files) e o ID/sequência
+# único da escalada para derivar o slug e vincular o arquivo à decisão exata (Opção 1A)!
 pr_canonica=$(jq -r '.achado.pr_url // .avaliacao.pr_url // ""' <<<"$out")
 [ -n "$pr_canonica" ] || pr_canonica="$PR_URL"
+esc_seq=$(jq -r '.avaliacao.decisao_unica.sequencia // 1' <<<"$out")
+esc_cod=$(jq -r '.avaliacao.decisao_unica.escalada_codigo // ""' <<<"$out")
 pend_arquivo=""
 aviso=""
 
-# S5: na 3ª ocorrência, gera (uma única vez, slug determinístico com URL canônica + repo + PR + ciclo + classe + hash curto
-# e escrita concorrente segura) o arquivo Markdown completo de decisão.
+# S5: na 3ª ocorrência, gera (uma única vez por episódio de escalada, com slug determinístico
+# incluindo URL canônica + repo + PR + ciclo + classe + episódio + hash curto e escrita atômica)
+# o arquivo Markdown completo de decisão contendo o código único da escalada.
 if [ "$acao" = "interromper_e_decidir" ]; then
   if [ -z "$PENDENCIAS_DIR" ]; then
     aviso="pendencias_dir_nao_informado"
@@ -136,8 +140,8 @@ if [ "$acao" = "interromper_e_decidir" ]; then
     mkdir -p "$PENDENCIAS_DIR"
     repo=$(printf '%s' "$pr_canonica" | sed -E 's#^https?://[^/]+/##; s#/(pull|-/merge_requests)/[0-9]+.*$##; s#.*/##' | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_-' '-')
     pr_num=$(printf '%s' "$pr_canonica" | sed -E 's#^.*/(pull|-/merge_requests)/([0-9]+).*$#\2#' | grep -oE '^[0-9]+$' || echo "pr")
-    hash6=$(printf '%s|%s|%s' "$pr_canonica" "$ciclo" "$CLASSE" | sha256sum | cut -c1-6)
-    base_slug=$(printf 'dec-%s-pr%s-c%s-%s' "$repo" "$pr_num" "$ciclo" "$CLASSE" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_-' '-' | sed -E 's/-+/-/g; s/^-//; s/-$//' | cut -c1-52 | sed 's/-$//')
+    hash6=$(printf '%s|%s|%s|%s' "$pr_canonica" "$ciclo" "$CLASSE" "$esc_seq" | sha256sum | cut -c1-6)
+    base_slug=$(printf 'dec-%s-pr%s-c%s-%s-e%s' "$repo" "$pr_num" "$ciclo" "$CLASSE" "$esc_seq" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_-' '-' | sed -E 's/-+/-/g; s/^-//; s/-$//' | cut -c1-52 | sed 's/-$//')
     slug="${base_slug}-${hash6}"
     pend_arquivo="${PENDENCIAS_DIR}/${slug}.md"
     if [ ! -e "$pend_arquivo" ]; then
@@ -147,7 +151,7 @@ if [ "$acao" = "interromper_e_decidir" ]; then
       cat >"$tmp" <<EOF
 ---
 tipo: decisao
-titulo: Recorrência da classe ${CLASSE} na PR ${repo}#${pr_num} (${ocorrencias}ª ocorrência, ciclo ${ciclo})
+titulo: Recorrência da classe ${CLASSE} na PR ${repo}#${pr_num} (${ocorrencias}ª ocorrência, ciclo ${ciclo}, escalada ${esc_seq})
 autor: ${AUTOR}
 opcoes:
   - id: 1
@@ -159,13 +163,13 @@ opcoes:
     descricao: Encerra o ciclo atual registrando limite explícito no relatório e abrindo story dedicada se necessário; mantém escopo menor agora.
 ---
 ## Contexto
-A classe de causa \`${CLASSE}\` recorreu em ${ocorrencias} rodadas distintas na PR ${pr_canonica} (US ${US}, ciclo ${ciclo}, modelos envolvidos: ${modelos_txt:-nao_informado}).
+A classe de causa \`${CLASSE}\` recorreu em ${ocorrencias} rodadas distintas na PR ${pr_canonica} (US ${US}, ciclo ${ciclo}, escalada \`${esc_cod:-e${esc_seq}}\`, modelos envolvidos: ${modelos_txt:-nao_informado}).
 
 Variantes registradas:
 ${variantes_md}
 
 ## Pergunta
-Como devemos prosseguir diante da ${ocorrencias}ª ocorrência da classe \`${CLASSE}\` nesta PR (${repo}#${pr_num}): redesenhar a invariante antes de nova rodada ou aceitar o limite documentado?
+Como devemos prosseguir diante da ${ocorrencias}ª ocorrência da classe \`${CLASSE}\` nesta PR (${repo}#${pr_num}, escalada \`${esc_cod:-e${esc_seq}}\`): redesenhar a invariante antes de nova rodada ou aceitar o limite documentado?
 
 ## Recomendação
 Opção 1 (redesenhar a invariante da classe antes de nova rodada), para interromper o acúmulo de devoluções pontuais no mesmo desenho.
@@ -174,6 +178,7 @@ Opção 1 (redesenhar a invariante da classe antes de nova rodada), para interro
 Apenas novas rodadas de correção da PR ${pr_canonica} na US ${US}. Demais PRs já aprovadas e outras US da onda seguem em execução normalmente.
 
 ## Evidências
+- Escalada: ${esc_cod:-e${esc_seq}} (episódio ${esc_seq})
 - PR: ${pr_canonica}
 - Classe de causa: ${CLASSE} (${ocorrencias} rodadas, ciclo ${ciclo})
 - SHA mais recente: ${SHA:-nao_informado}

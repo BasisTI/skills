@@ -36,6 +36,7 @@ RODADA=""
 PAPEL=""
 CHAVE=""
 SHA=""
+PR_URL=""
 INICIO_EPOCH=0
 ONDA=""
 RESERVA=""
@@ -46,6 +47,8 @@ MOTIVO="ocioso_apos_background"
 FIM_TESTES=""
 MAX_TENTATIVAS=2
 RECONCILIAR_ANT=0
+PROVA_NAO_ENVIO=""
+DECISAO_HUMANA=""
 PROMPT=""
 TIMEOUT_MS=60000
 DRY_RUN=0
@@ -73,6 +76,7 @@ while [ $# -gt 0 ]; do
     --papel) PAPEL="${2:-}"; shift 2 ;;
     --chave) CHAVE="${2:-}"; shift 2 ;;
     --sha) SHA="${2:-}"; shift 2 ;;
+    --pr) PR_URL="${2:-}"; shift 2 ;;
     --inicio-epoch) INICIO_EPOCH="${2:-0}"; shift 2 ;;
     --onda) ONDA="${2:-}"; shift 2 ;;
     --reserva) RESERVA="${2:-}"; shift 2 ;;
@@ -83,6 +87,8 @@ while [ $# -gt 0 ]; do
     --fim-testes) FIM_TESTES="${2:-}"; shift 2 ;;
     --max-tentativas) MAX_TENTATIVAS="${2:-2}"; shift 2 ;;
     --reconciliar-anterior) RECONCILIAR_ANT=1; shift ;;
+    --prova-nao-envio) PROVA_NAO_ENVIO="${2:-}"; shift 2 ;;
+    --decisao-humana) DECISAO_HUMANA="${2:-}"; shift 2 ;;
     --prompt) PROMPT="${2:-}"; shift 2 ;;
     --timeout-ms) TIMEOUT_MS="${2:-60000}"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
@@ -108,6 +114,11 @@ done
 validar_rel() {
   local args=(--arquivo "$RELATORIO" --rodada "$RODADA")
   [ -n "$SHA" ] && args+=(--sha "$SHA")
+  if [ -n "$PR_URL" ]; then
+    args+=(--pr "$PR_URL")
+  elif [[ "$US" == */* ]]; then
+    args+=(--repo "${US%%/*}")
+  fi
   [ "$INICIO_EPOCH" -gt 0 ] && args+=(--inicio-epoch "$INICIO_EPOCH")
   python3 "$VALIDAR" "${args[@]}"
 }
@@ -217,6 +228,8 @@ sol_args=(us retomada solicitar "$US" --chave "$CHAVE" --rodada "$RODADA" --modo
 [ -n "$SHA" ] && sol_args+=(--sha "$SHA")
 [ -n "$FIM_TESTES" ] && sol_args+=(--fim-testes "$FIM_TESTES")
 [ "$RECONCILIAR_ANT" -eq 1 ] && sol_args+=(--reconciliar-anterior)
+[ -n "$PROVA_NAO_ENVIO" ] && sol_args+=(--prova-nao-envio "$PROVA_NAO_ENVIO")
+[ -n "$DECISAO_HUMANA" ] && sol_args+=(--decisao-humana "$DECISAO_HUMANA")
 [ "$DRY_RUN" -eq 1 ] && sol_args+=(--dry-run)
 
 sol_out=""
@@ -317,32 +330,60 @@ elif [ "$f_rc2" -ne 0 ]; then
   exit 14
 fi
 
-# S2: revalida na Central no instante imediatamente anterior ao envio se a reserva de agente,
-# pane e autorização continuam válidos (ex.: reserva liberada entre autorização e envio!).
+# S2 R4: nova conferência da entrega imediatamente antes de assumir a transição exclusiva na Central
+rel_out_pre=""
+if rel_out_pre=$(validar_rel 2>/dev/null); then
+  orq us retomada atualizar "$US" --chave "$CHAVE" --status evitada_relatorio --output json >/dev/null 2>&1 || true
+  emitir entrega_valida evitada_por_relatorio "relatório válido apareceu antes da confirmação pré-envio; prompt não enviado" \
+    --arg agente "$AGENTE" --arg us "$US" --argjson relatorio "$rel_out_pre"
+  exit 0
+fi
+
+# S2 + O7 (Opção 1A): transição exclusiva autorizada -> em_envio na Central!
+# EXIGE saída 0 E resposta positiva (autorizada=true, acao=confirmado_pre_envio).
+# Se o comando falhar ou retornar qualquer recusa, NUNCA transmite prompt!
 pre_args=(us retomada solicitar "$US" --chave "$CHAVE" --rodada "$RODADA" --confirmar-pre-envio --output json)
 [ -n "$PAPEL" ] && pre_args+=(--papel "$PAPEL")
 [ -n "$RESERVA" ] && pre_args+=(--reserva "$RESERVA")
 [ -n "$GERACAO" ] && pre_args+=(--geracao "$GERACAO")
 [ -n "$pane_obs2" ] && pre_args+=(--pane "$pane_obs2")
-if pre_out=$(orq "${pre_args[@]}" 2>/dev/null); then
-  pre_ok=$(jq -r '.autorizada // false' <<<"$pre_out" 2>/dev/null || echo "false")
-  pre_acao=$(jq -r '.acao // ""' <<<"$pre_out" 2>/dev/null || echo "")
-  pre_imp=$(jq -r '.impedimento // "autorizacao_perdida_no_envio"' <<<"$pre_out" 2>/dev/null || echo "autorizacao_perdida_no_envio")
-  if [ "$pre_ok" != "true" ]; then
-    if [ "$pre_acao" = "aguardar_decisao" ]; then
-      orq us retomada atualizar "$US" --chave "$CHAVE" --status cancelada --impedimento "$pre_imp" --output json >/dev/null 2>&1 || true
-      emitir espera_decisao aguardar_decisao "decisão/pendência aberta antes do envio ($pre_imp); retomada cancelada sem enviar prompt" \
-        --arg agente "$AGENTE" --arg us "$US" --arg impedimento "$pre_imp"
-      exit 12
-    fi
-    orq us retomada atualizar "$US" --chave "$CHAVE" --status impedida --impedimento "$pre_imp" --output json >/dev/null 2>&1 || true
-    emitir ocioso_sem_relatorio impedimento "autorização ou reserva deixou de ser válida antes do envio ($pre_imp); prompt não enviado" \
-      --arg agente "$AGENTE" --arg us "$US" --arg impedimento "$pre_imp" --argjson bloqueia_apenas_us true
-    exit 14
+[ -n "$SHA" ] && pre_args+=(--sha "$SHA")
+
+pre_rc=0
+pre_out=$(orq "${pre_args[@]}" 2>&1) || pre_rc=$?
+if [ "$pre_rc" -ne 0 ]; then
+  orq us retomada atualizar "$US" --chave "$CHAVE" --status impedida --impedimento "falha_pre_envio:rc_${pre_rc}" --output json >/dev/null 2>&1 || true
+  emitir ocioso_sem_relatorio impedimento "confirmação pré-envio falhou na Central (código $pre_rc); prompt não enviado" \
+    --arg agente "$AGENTE" --arg us "$US" --arg impedimento "falha_pre_envio:rc_${pre_rc}" --arg erro "$pre_out" --argjson bloqueia_apenas_us true
+  exit 14
+fi
+pre_ok=$(jq -r '.autorizada // false' <<<"$pre_out" 2>/dev/null || echo "false")
+pre_acao=$(jq -r '.acao // ""' <<<"$pre_out" 2>/dev/null || echo "")
+pre_imp=$(jq -r '.impedimento // "autorizacao_perdida_no_envio"' <<<"$pre_out" 2>/dev/null || echo "autorizacao_perdida_no_envio")
+if [ "$pre_ok" != "true" ] || [ "$pre_acao" != "confirmado_pre_envio" ]; then
+  if [ "$pre_acao" = "aguardar_decisao" ]; then
+    orq us retomada atualizar "$US" --chave "$CHAVE" --status cancelada --impedimento "$pre_imp" --output json >/dev/null 2>&1 || true
+    emitir espera_decisao aguardar_decisao "decisão/pendência aberta antes do envio ($pre_imp); retomada cancelada sem enviar prompt" \
+      --arg agente "$AGENTE" --arg us "$US" --arg impedimento "$pre_imp"
+    exit 12
   fi
+  orq us retomada atualizar "$US" --chave "$CHAVE" --status impedida --impedimento "$pre_imp" --output json >/dev/null 2>&1 || true
+  emitir ocioso_sem_relatorio impedimento "autorização ou reserva deixou de ser válida antes do envio ($pre_imp); prompt não enviado" \
+    --arg agente "$AGENTE" --arg us "$US" --arg impedimento "$pre_imp" --argjson bloqueia_apenas_us true
+  exit 14
 fi
 
-# 7. Envio único do prompt na mesma sessão
+# S2 R4: conferência final da entrega na fronteira exata do envio (mesmo se o arquivo apareceu
+# durante a chamada --confirmar-pre-envio): comprovadamente antes de herdr agent prompt!
+rel_out_final=""
+if rel_out_final=$(validar_rel 2>/dev/null); then
+  orq us retomada atualizar "$US" --chave "$CHAVE" --status evitada_relatorio --output json >/dev/null 2>&1 || true
+  emitir entrega_valida evitada_por_relatorio "relatório válido apareceu na fronteira do envio; prompt não enviado" \
+    --arg agente "$AGENTE" --arg us "$US" --argjson relatorio "$rel_out_final"
+  exit 0
+fi
+
+# 7. Envio único do prompt na mesma sessão (tentativa já travada em em_envio na Central!)
 if [ -z "$PROMPT" ]; then
   PROMPT="As tarefas em segundo plano encerraram e o relatório válido da rodada R${RODADA} ainda não foi gravado em ${RELATORIO}. Colete o resultado final, valide o SHA ${SHA:-atual} e conclua a entrega gravando o relatório completo."
 fi
@@ -350,7 +391,15 @@ fi
 p_rc=0
 p_out=$("$WORKERS" prompt "$AGENTE" "$PROMPT" --timeout "$TIMEOUT_MS" 2>&1) || p_rc=$?
 if [ "$p_rc" -eq 0 ]; then
-  orq us retomada atualizar "$US" --chave "$CHAVE" --status enviada --output json >/dev/null 2>&1 || true
+  upd_rc=0
+  upd_out=$(orq us retomada atualizar "$US" --chave "$CHAVE" --status enviada --output json 2>&1) || upd_rc=$?
+  if [ "$upd_rc" -ne 0 ]; then
+    # S3 R4: não mente sucesso se a persistência de 'enviada' falhou; a trava 'em_envio' na Central
+    # impede qualquer reenvio duplicado até reconciliação!
+    emitir ocioso_sem_relatorio envio_incerto "prompt entregue a $AGENTE mas falha ao gravar status enviada na Central (código $upd_rc); tentativa mantida travada em em_envio" \
+      --arg agente "$AGENTE" --arg us "$US" --arg chave "$CHAVE" --arg pane "$pane_obs2" --arg erro_central "$upd_out" --argjson envio "$p_out" --argjson bloqueia_apenas_us true
+    exit 15
+  fi
   emitir ocioso_sem_relatorio retomado "sessão $AGENTE retomada com sucesso (chave $CHAVE)" \
     --arg agente "$AGENTE" --arg us "$US" --arg chave "$CHAVE" --arg pane "$pane_obs2" --argjson envio "$p_out"
   exit 0
@@ -361,13 +410,25 @@ fi
 # são tratados como 'incerta' para impedir reenvio duplicado!
 imp_envio=$(jq -r '.sinal // "falha_envio"' <<<"$p_out" 2>/dev/null || echo "falha_envio")
 if [ "$p_rc" -eq 4 ] || [ "$p_rc" -eq 5 ]; then
-  orq us retomada atualizar "$US" --chave "$CHAVE" --status impedida --impedimento "recusa_pre_envio:${imp_envio}" --output json >/dev/null 2>&1 || true
+  upd_rc=0
+  upd_out=$(orq us retomada atualizar "$US" --chave "$CHAVE" --status impedida --impedimento "recusa_pre_envio:${imp_envio}" --output json 2>&1) || upd_rc=$?
+  if [ "$upd_rc" -ne 0 ]; then
+    emitir ocioso_sem_relatorio envio_incerto "recusa anterior à transmissão em $AGENTE ($imp_envio), mas falha ao atualizar Central (código $upd_rc); tentativa mantida travada em em_envio" \
+      --arg agente "$AGENTE" --arg us "$US" --arg chave "$CHAVE" --arg erro_central "$upd_out" --argjson bloqueia_apenas_us true
+    exit 15
+  fi
   emitir ocioso_sem_relatorio impedimento "recusa anterior à transmissão em $AGENTE ($imp_envio); impedimento registrado e demais US seguem" \
     --arg agente "$AGENTE" --arg us "$US" --arg impedimento "recusa_pre_envio:${imp_envio}" --argjson bloqueia_apenas_us true
   exit 14
 fi
 
-orq us retomada atualizar "$US" --chave "$CHAVE" --status incerta --impedimento "envio_incerto:${imp_envio}" --output json >/dev/null 2>&1 || true
+upd_rc=0
+upd_out=$(orq us retomada atualizar "$US" --chave "$CHAVE" --status incerta --impedimento "envio_incerto:${imp_envio}" --output json 2>&1) || upd_rc=$?
+if [ "$upd_rc" -ne 0 ]; then
+  emitir ocioso_sem_relatorio envio_incerto "perda de confirmação ao retomar $AGENTE ($imp_envio, código $p_rc) e falha ao gravar status incerta na Central (código $upd_rc); trava em_envio mantida na Central para impedir reenvio" \
+    --arg agente "$AGENTE" --arg us "$US" --arg chave "$CHAVE" --arg impedimento "envio_incerto:${imp_envio}" --arg erro_central "$upd_out" --argjson bloqueia_apenas_us true
+  exit 15
+fi
 emitir ocioso_sem_relatorio envio_incerto "perda de confirmação ao retomar $AGENTE ($imp_envio, código $p_rc); tentativa mantida como incerta para impedir reenvio duplicado" \
   --arg agente "$AGENTE" --arg us "$US" --arg chave "$CHAVE" --arg impedimento "envio_incerto:${imp_envio}" --argjson bloqueia_apenas_us true
 exit 15
