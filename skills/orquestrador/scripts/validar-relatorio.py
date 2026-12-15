@@ -1,8 +1,17 @@
 #!/usr/bin/env python3
-"""Valida o relatório de entrega de um worker por completude, data, rodada e SHA (US #145).
+"""Valida o relatório de entrega de um worker por identidade de entrega (rodada, SHA, completude e data) (US #145).
 
 Uso:
   validar-relatorio.py --arquivo <caminho> [--sha <sha>] [--rodada <n>] [--inicio-epoch <ts>]
+
+Regras (S1):
+- Extrai rodada apenas de cabeçalho/metadado explícito de entrega (ex.: `Rodada: 6`, `- **Rodada:** 6`,
+  ou título H1 `# Relatório ... R6`), ignorando referências a base ou histórico (ex.: `Base da rodada R9`).
+- Extrai SHA apenas de campos explícitos de entrega (`SHA:`, `SHA Head:`, `Commit:`, ou tabela de PRs/SHAs),
+  ignorando explicitamente linhas de base/histórico (`base`, `origin/main`, `merge-base`, `anterior`).
+- Exige conclusão explícita / evidências de entrega (não aceita rascunho de 2 linhas sem evidências).
+- Marcadores de incompleto são checados em linhas de status/cabeçalho/pendência, nunca em trechos narrativos
+  ou exemplos de teste documentados no relatório.
 
 Saída: sempre um objeto JSON numa linha.
 Códigos de saída:
@@ -15,23 +24,37 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import sys
 from pathlib import Path
 
-SHA_RE = re.compile(r"\b([0-9a-fA-F]{7,40})\b")
-RODADA_PATTERNS = [
-    re.compile(r"(?im)^\s*(?:\*\*)?rodada(?:\*\*)?\s*[:=-]\s*r?([0-9]+)\b"),
-    re.compile(r"(?im)\b(?:rodada|round)\s+r?([0-9]+)\b"),
-    re.compile(r"(?im)^#+\s*.*\bR([0-9]+)\b"),
+SHA_HEX_RE = re.compile(r"\b([0-9a-fA-F]{7,40})\b")
+BASE_OU_HISTORICO_RE = re.compile(
+    r"(?i)\b(base|merge-base|origin/main|anterior|hist[oó]rico|linha de base|devolvida em)\b"
+)
+
+# Cabeçalhos explícitos de rodada de entrega
+RODADA_HEADER_PATS = [
+    re.compile(r"(?i)^\s*[-*]?\s*(?:\*\*)?rodada(?:\*\*)?\s*[:=-]\s*r?([0-9]+)\b"),
+    re.compile(r"(?i)^#\s+.*\bR([0-9]+)\b"),
 ]
-INCOMPLETO_MARKERS = (
-    "em andamento",
-    "todo:",
-    "pendente de preenchimento",
-    "[incompleto]",
-    "aguardando testes",
+
+# Campos explícitos de SHA de entrega
+SHA_FIELD_RE = re.compile(
+    r"(?i)^\s*[-*]?\s*(?:\*\*)?(?:sha(?:\s+head)?|commit(?:\s+head)?|head)(?:\*\*)?\s*[:=-]\s*(.+)$"
+)
+
+# Seções ou campos que demonstram conclusão / evidências de entrega
+EVIDENCIA_RE = re.compile(
+    r"(?im)(?:^#+\s*.*(?:evid[êe]ncias|testes|entregas|resumo|veredito|resultado|crit[ée]rios)|^\s*[-*]?\s*(?:\*\*)?(?:evid[êe]ncias|testes|veredito|resultado|status)(?:\*\*)?\s*:)"
+)
+
+# Marcadores de incompleto apenas em campos de status/pendência/título
+STATUS_INCOMPLETO_RE = re.compile(
+    r"(?im)^\s*(?:[-*]\s*)?(?:\*\*)?(?:status|estado|situa[çc][ãa]o)(?:\*\*)?\s*[:=-]\s*.*(?:em andamento|incompleto|rascunho|aguardando testes|pendente de preenchimento)"
+)
+LINHA_INCOMPLETA_RE = re.compile(
+    r"(?im)^\s*(?:\[incompleto\]|todo:|pendente de preenchimento)\b"
 )
 
 
@@ -47,6 +70,51 @@ def sha_match(esperado: str, candidatos: list[str]) -> str | None:
         if cl == esp or cl.startswith(esp) or esp.startswith(cl):
             return cl
     return None
+
+
+def extrair_rodadas_entrega(linhas: list[str]) -> list[int]:
+    encontradas: list[int] = []
+    # Considera apenas o cabeçalho (primeiras 40 linhas) para identidade da rodada de entrega
+    for ln in linhas[:40]:
+        if BASE_OU_HISTORICO_RE.search(ln):
+            continue
+        for pat in RODADA_HEADER_PATS:
+            m = pat.search(ln)
+            if m:
+                try:
+                    encontradas.append(int(m.group(1)))
+                except ValueError:
+                    pass
+    return encontradas
+
+
+def extrair_shas_entrega(linhas: list[str]) -> list[str]:
+    encontrados: list[str] = []
+    em_tabela_entrega = False
+    for idx, ln in enumerate(linhas):
+        low = ln.lower()
+        # Detecta tabela markdown de PRs/SHAs de entrega
+        if "|" in ln and ("sha" in low or "commit" in low) and ("pr" in low or "reposit" in low or "branch" in low):
+            em_tabela_entrega = True
+            continue
+        if em_tabela_entrega:
+            if not ln.strip().startswith("|"):
+                em_tabela_entrega = False
+            else:
+                if set(ln.replace("|", "").replace("-", "").replace(":", "").strip()) == set():
+                    continue
+                if not BASE_OU_HISTORICO_RE.search(ln):
+                    for m in SHA_HEX_RE.finditer(ln):
+                        encontrados.append(m.group(1).lower())
+                continue
+
+        if BASE_OU_HISTORICO_RE.search(ln):
+            continue
+        m_field = SHA_FIELD_RE.match(ln)
+        if m_field:
+            for m in SHA_HEX_RE.finditer(m_field.group(1)):
+                encontrados.append(m.group(1).lower())
+    return encontrados
 
 
 def main() -> None:
@@ -98,22 +166,18 @@ def main() -> None:
     except Exception as exc:
         emit({"valido": False, "motivo": "ilegivel", "erro": str(exc)}, 1)
 
-    linhas = [ln.strip() for ln in texto.splitlines() if ln.strip()]
-    if len(linhas) < 2:
+    linhas_raw = texto.splitlines()
+    linhas = [ln.strip() for ln in linhas_raw if ln.strip()]
+    if len(linhas) < 3:
         emit({"valido": False, "motivo": "incompleto", "detalhe": "conteúdo insuficiente"}, 1)
 
-    baixo = texto.lower()
-    for marcador in INCOMPLETO_MARKERS:
-        if marcador in baixo:
-            emit({"valido": False, "motivo": "incompleto", "detalhe": f"marcador encontrado: {marcador}"}, 1)
+    if STATUS_INCOMPLETO_RE.search(texto) or LINHA_INCOMPLETA_RE.search(texto):
+        emit({"valido": False, "motivo": "incompleto", "detalhe": "status ou marcador de incompleto"}, 1)
 
-    rodadas_encontradas: list[int] = []
-    for pat in RODADA_PATTERNS:
-        for m in pat.finditer(texto):
-            try:
-                rodadas_encontradas.append(int(m.group(1)))
-            except ValueError:
-                pass
+    if not EVIDENCIA_RE.search(texto):
+        emit({"valido": False, "motivo": "incompleto", "detalhe": "sem seção ou campo de evidências/conclusão"}, 1)
+
+    rodadas_encontradas = extrair_rodadas_entrega(linhas_raw)
     if args.rodada > 0:
         if not rodadas_encontradas:
             emit({"valido": False, "motivo": "rodada_ausente", "rodada_esperada": args.rodada}, 1)
@@ -128,7 +192,7 @@ def main() -> None:
                 1,
             )
 
-    shas_encontrados = [m.group(1).lower() for m in SHA_RE.finditer(texto)]
+    shas_encontrados = extrair_shas_entrega(linhas_raw)
     sha_ok = None
     if args.sha:
         if not shas_encontrados:

@@ -5,22 +5,23 @@
 #   - entrega_valida       (saída 0)  relatório validado para SHA e rodada
 #   - trabalhando          (saída 10) agente working — acompanhar sem reenviar prompt
 #   - background_ativo     (saída 11) agente idle/done com testes/shell em background
-#   - espera_decisao       (saída 12) pendência humana aberta na US
+#   - espera_decisao       (saída 12) pendência humana ou decisão de classe aberta na US
 #   - ocioso_sem_relatorio -> revalida via `orq us retomada solicitar` e retoma a mesma sessão
 #       0  entrega_valida (ou relatório apareceu no instante da retomada!)
 #       0  retomado (prompt enviado uma única vez e confirmado na Central)
-#      13  retomada_ja_em_andamento (concorrência ou reinício sem duplicar)
-#      14  impedimento (pane sumiu, blocked, reserva inválida, limite de tentativas ou falha no envio;
-#                       não bloqueia outras US)
+#      13  retomada_ja_em_andamento / reconciliacao_pendente (sem duplicar!)
+#      14  impedimento (pane divergente/sumido/blocked, leitura incerta de filhos, reserva inválida,
+#                       limite de tentativas ou falha comprovada antes do envio; não bloqueia outras US)
+#      15  envio_incerto (timeout sem confirmação: trava mantida como 'incerta' até reconciliação)
 #       2  uso / ambiente
 #
 # Uso:
 #   retomar-worker.sh --agente <nome> --relatorio <caminho> --us <ref> --rodada <n>
-#                     --chave <chave> [--sha <sha>] [--inicio-epoch <ts>] [--onda <id>]
-#                     [--reserva <id>] [--geracao <g>] [--pane <pane_id>]
+#                     --chave <chave> [--sha <sha>] [--papel <papel>] [--inicio-epoch <ts>]
+#                     [--onda <id>] [--reserva <id>] [--geracao <g>] [--pane <pane_id>]
 #                     [--modo automatica|manual] [--motivo <texto>]
 #                     [--fim-testes <rfc3339>] [--max-tentativas <n>]
-#                     [--prompt <texto>] [--timeout-ms <ms>] [--dry-run]
+#                     [--reconciliar-anterior] [--prompt <texto>] [--timeout-ms <ms>] [--dry-run]
 
 set -euo pipefail
 
@@ -32,6 +33,7 @@ AGENTE=""
 RELATORIO=""
 US=""
 RODADA=""
+PAPEL=""
 CHAVE=""
 SHA=""
 INICIO_EPOCH=0
@@ -43,6 +45,7 @@ MODO="automatica"
 MOTIVO="ocioso_apos_background"
 FIM_TESTES=""
 MAX_TENTATIVAS=2
+RECONCILIAR_ANT=0
 PROMPT=""
 TIMEOUT_MS=60000
 DRY_RUN=0
@@ -67,6 +70,7 @@ while [ $# -gt 0 ]; do
     --relatorio) RELATORIO="${2:-}"; shift 2 ;;
     --us) US="${2:-}"; shift 2 ;;
     --rodada) RODADA="${2:-}"; shift 2 ;;
+    --papel) PAPEL="${2:-}"; shift 2 ;;
     --chave) CHAVE="${2:-}"; shift 2 ;;
     --sha) SHA="${2:-}"; shift 2 ;;
     --inicio-epoch) INICIO_EPOCH="${2:-0}"; shift 2 ;;
@@ -78,6 +82,7 @@ while [ $# -gt 0 ]; do
     --motivo) MOTIVO="${2:-ocioso_apos_background}"; shift 2 ;;
     --fim-testes) FIM_TESTES="${2:-}"; shift 2 ;;
     --max-tentativas) MAX_TENTATIVAS="${2:-2}"; shift 2 ;;
+    --reconciliar-anterior) RECONCILIAR_ANT=1; shift ;;
     --prompt) PROMPT="${2:-}"; shift 2 ;;
     --timeout-ms) TIMEOUT_MS="${2:-60000}"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
@@ -107,21 +112,37 @@ validar_rel() {
   python3 "$VALIDAR" "${args[@]}"
 }
 
+tem_pendencia_aberta() {
+  local p_args=(pend list --abertas --output json)
+  [ -n "$ONDA" ] && p_args+=(--onda "$ONDA")
+  local pend_json
+  if pend_json=$(orq "${p_args[@]}" 2>/dev/null); then
+    jq --arg us "$US" '[.[] | select((.us // "") == $us and ((.estado // "") == "aberta" or (.aberta == true and (.respondida_em // "") == "")))] | length' <<<"$pend_json" 2>/dev/null || echo 0
+  else
+    echo 0
+  fi
+}
+
 # 1. Conferência inicial do relatório (SHA, rodada, completude, data)
 rel_out=""
 rel_rc=0
 rel_out=$(validar_rel 2>/dev/null) || rel_rc=$?
 if [ "$rel_rc" -eq 0 ]; then
+  # O7: se houver tentativa ativa na Central, reconcilia-a como concluída/evitada.
+  if [ "$DRY_RUN" -eq 0 ]; then
+    orq us retomada solicitar "$US" --chave "${CHAVE}-rel" --rodada "$RODADA" --relatorio-valido --output json >/dev/null 2>&1 || true
+  fi
   emitir entrega_valida liberar_revisao "relatório válido para rodada $RODADA" \
     --arg agente "$AGENTE" --arg us "$US" --argjson relatorio "$rel_out"
   exit 0
 fi
 rel_motivo=$(jq -r '.motivo // "invalido"' <<<"${rel_out:-{}}" 2>/dev/null || echo "invalido")
 
-# 2. Estado do agente no Herdr
+# 2. Estado e pane real do agente no Herdr (S2: valida identidade do pane observado!)
 cod=0
-"$WORKERS" estado "$AGENTE" >/dev/null 2>&1 || cod=$?
+est_json=$("$WORKERS" estado "$AGENTE" 2>/dev/null) || cod=$?
 st=""
+pane_obs=$(jq -r '.pane // ""' <<<"${est_json:-{}}" 2>/dev/null || true)
 case "$cod" in
   0) st=working ;;
   10) st=idle ;;
@@ -133,42 +154,53 @@ esac
 
 if [ "$st" = "working" ]; then
   emitir trabalhando aguardar "agente $AGENTE está working; acompanhar sem reenviar prompt" \
-    --arg agente "$AGENTE" --arg us "$US" --arg relatorio_motivo "$rel_motivo"
+    --arg agente "$AGENTE" --arg us "$US" --arg pane "$pane_obs" --arg relatorio_motivo "$rel_motivo"
   exit 10
 fi
 
-# 3. Processos em segundo plano (testes/Monitor) enquanto idle/done
-bg=0
+# S2 variante 1: se --pane foi informado e o pane real do agente no Herdr diverge (ou está vazio), recusa!
+if [ -n "$PANE" ] && [ "$st" != "sumiu" ] && [ "$st" != "falhou" ]; then
+  if [ -z "$pane_obs" ] || [ "$pane_obs" != "$PANE" ]; then
+    emitir ocioso_sem_relatorio impedimento "pane observado no Herdr (${pane_obs:-vazio}) diverge do pane autorizado ($PANE); nenhum prompt enviado" \
+      --arg agente "$AGENTE" --arg us "$US" --arg pane_esperado "$PANE" --arg pane_observado "$pane_obs" --arg impedimento "pane_divergente_herdr" --argjson bloqueia_apenas_us true
+    exit 14
+  fi
+fi
+
+# 3. Processos em segundo plano (S2 variante 2: exige observação positiva sem_filhos; erro de leitura = incerteza!)
 if [ "$st" = "idle" ] || [ "$st" = "done" ]; then
   f_rc=0
   f_out=$("$WORKERS" filhos "$AGENTE" 2>/dev/null) || f_rc=$?
   if [ "$f_rc" -eq 10 ]; then
-    bg=1
     emitir background_ativo aguardar "agente $AGENTE ($st) tem processo em segundo plano; acompanhar sem reenviar prompt" \
       --arg agente "$AGENTE" --arg us "$US" --arg relatorio_motivo "$rel_motivo" --argjson filhos "$(jq -c '.filhos // []' <<<"$f_out")"
     exit 11
+  elif [ "$f_rc" -ne 0 ]; then
+    emitir ocioso_sem_relatorio impedimento "observação de processos em segundo plano falhou (código $f_rc); retomada bloqueada por incerteza" \
+      --arg agente "$AGENTE" --arg us "$US" --arg impedimento "observacao_filhos_incerta" --argjson bloqueia_apenas_us true
+    exit 14
   fi
 fi
 
 # 4. Espera por decisão humana (pendência aberta na Central)
-if [ -n "$ONDA" ]; then
-  if pend_json=$(orq pend list --abertas --onda "$ONDA" --output json 2>/dev/null); then
-    tem_pend=$(jq --arg us "$US" '[.[] | select((.us // "") == $us and (.estado // "") == "aberta")] | length' <<<"$pend_json" 2>/dev/null || echo 0)
-    if [ "$tem_pend" -gt 0 ]; then
-      emitir espera_decisao aguardar_decisao "US $US possui $tem_pend pendência(s) humana(s) aberta(s)" \
-        --arg agente "$AGENTE" --arg us "$US" --argjson pendencias_abertas "$tem_pend"
-      exit 12
-    fi
-  fi
+tem_pend=$(tem_pendencia_aberta)
+if [ "$tem_pend" -gt 0 ]; then
+  emitir espera_decisao aguardar_decisao "US $US possui $tem_pend pendência(s) humana(s) aberta(s)" \
+    --arg agente "$AGENTE" --arg us "$US" --argjson pendencias_abertas "$tem_pend"
+  exit 12
 fi
 
 # 5. Revalidação transacional e reivindicação idempotente na Central (`orq`)
+pane_envio="${pane_obs:-$PANE}"
 sol_args=(us retomada solicitar "$US" --chave "$CHAVE" --rodada "$RODADA" --modo "$MODO" --motivo "$MOTIVO" --status-pane "$st" --max-tentativas "$MAX_TENTATIVAS" --output json)
+[ -n "$PAPEL" ] && sol_args+=(--papel "$PAPEL")
 [ -n "$RESERVA" ] && sol_args+=(--reserva "$RESERVA")
 [ -n "$GERACAO" ] && sol_args+=(--geracao "$GERACAO")
-[ -n "$PANE" ] && sol_args+=(--pane "$PANE")
+[ -n "$pane_envio" ] && sol_args+=(--pane "$pane_envio")
 [ -n "$SHA" ] && sol_args+=(--sha "$SHA")
 [ -n "$FIM_TESTES" ] && sol_args+=(--fim-testes "$FIM_TESTES")
+[ "$RECONCILIAR_ANT" -eq 1 ] && sol_args+=(--reconciliar-anterior)
+[ "$DRY_RUN" -eq 1 ] && sol_args+=(--dry-run)
 
 sol_out=""
 if ! sol_out=$(orq "${sol_args[@]}" 2>&1); then
@@ -181,6 +213,10 @@ acao=$(jq -r '.acao // ""' <<<"$sol_out")
 autorizada=$(jq -r '.autorizada // false' <<<"$sol_out")
 
 case "$acao" in
+  dry_run)
+    emitir ocioso_sem_relatorio dry_run "retomada validada em dry-run sem gravar tentativa" \
+      --arg agente "$AGENTE" --arg us "$US" --argjson central "$sol_out"
+    exit 0 ;;
   relatorio_ja_disponivel)
     emitir entrega_valida liberar_revisao "Central indicou relatório já disponível" \
       --arg agente "$AGENTE" --arg us "$US" --argjson central "$sol_out"
@@ -190,11 +226,11 @@ case "$acao" in
       --arg agente "$AGENTE" --arg us "$US" --argjson central "$sol_out"
     exit 10 ;;
   aguardar_decisao)
-    emitir espera_decisao aguardar_decisao "Central indicou pendência humana aberta para $US" \
+    emitir espera_decisao aguardar_decisao "Central indicou pendência ou decisão aberta para $US" \
       --arg agente "$AGENTE" --arg us "$US" --argjson central "$sol_out"
     exit 12 ;;
-  ja_registrada|ja_em_andamento)
-    emitir ocioso_sem_relatorio "$acao" "retomada já registrada/em andamento; nenhuma duplicata enviada" \
+  ja_registrada|ja_em_andamento|reconciliacao_pendente)
+    emitir ocioso_sem_relatorio "$acao" "retomada já registrada/em andamento ou pendente de reconciliação; nenhuma duplicata enviada" \
       --arg agente "$AGENTE" --arg us "$US" --argjson central "$sol_out"
     exit 13 ;;
   impedimento)
@@ -210,7 +246,7 @@ if [ "$autorizada" != "true" ]; then
   exit 14
 fi
 
-# 6. Última revalidação no INSTANTE DA RETOMADA (se o relatório apareceu agora, não envia prompt!)
+# 6. Última revalidação no INSTANTE DO ENVIO (relatório, pendência humana e sessão/pane/filhos — S2!)
 rel_out2=""
 if rel_out2=$(validar_rel 2>/dev/null); then
   orq us retomada atualizar "$US" --chave "$CHAVE" --status evitada_relatorio --output json >/dev/null 2>&1 || true
@@ -219,10 +255,49 @@ if rel_out2=$(validar_rel 2>/dev/null); then
   exit 0
 fi
 
-if [ "$DRY_RUN" -eq 1 ]; then
-  emitir ocioso_sem_relatorio dry_run "retomada autorizada em dry-run" \
-    --arg agente "$AGENTE" --arg us "$US" --argjson central "$sol_out"
-  exit 0
+# S2 variante 3: revalida pendência humana aberta entre a autorização e o envio!
+tem_pend2=$(tem_pendencia_aberta)
+if [ "$tem_pend2" -gt 0 ]; then
+  orq us retomada atualizar "$US" --chave "$CHAVE" --status cancelada --impedimento "pendencia_aberta_no_envio" --output json >/dev/null 2>&1 || true
+  emitir espera_decisao aguardar_decisao "pendência humana aberta detectada antes do envio; retomada cancelada sem enviar prompt" \
+    --arg agente "$AGENTE" --arg us "$US" --argjson pendencias_abertas "$tem_pend2"
+  exit 12
+fi
+
+# Revalida pane, estado e ausência de filhos imediatamente antes de transmitir
+cod2=0
+est_json2=$("$WORKERS" estado "$AGENTE" 2>/dev/null) || cod2=$?
+pane_obs2=$(jq -r '.pane // ""' <<<"${est_json2:-{}}" 2>/dev/null || true)
+if [ -n "$PANE" ] && [ "$pane_obs2" != "$PANE" ]; then
+  orq us retomada atualizar "$US" --chave "$CHAVE" --status impedida --impedimento "pane_mudou_no_envio" --output json >/dev/null 2>&1 || true
+  emitir ocioso_sem_relatorio impedimento "pane mudou antes do envio ($pane_obs2 != $PANE); prompt não enviado" \
+    --arg agente "$AGENTE" --arg us "$US" --arg impedimento "pane_mudou_no_envio" --argjson bloqueia_apenas_us true
+  exit 14
+fi
+if [ "$cod2" -eq 0 ]; then
+  orq us retomada atualizar "$US" --chave "$CHAVE" --status cancelada --impedimento "agente_voltou_working" --output json >/dev/null 2>&1 || true
+  emitir trabalhando aguardar "agente voltou a working antes do envio; prompt não enviado" \
+    --arg agente "$AGENTE" --arg us "$US"
+  exit 10
+fi
+if [ "$cod2" -ne 10 ] && [ "$cod2" -ne 12 ]; then
+  orq us retomada atualizar "$US" --chave "$CHAVE" --status impedida --impedimento "estado_inseguro_no_envio:$cod2" --output json >/dev/null 2>&1 || true
+  emitir ocioso_sem_relatorio impedimento "estado inseguro antes do envio (código $cod2); prompt não enviado" \
+    --arg agente "$AGENTE" --arg us "$US" --arg impedimento "estado_inseguro_no_envio:$cod2" --argjson bloqueia_apenas_us true
+  exit 14
+fi
+f_rc2=0
+"$WORKERS" filhos "$AGENTE" >/dev/null 2>&1 || f_rc2=$?
+if [ "$f_rc2" -eq 10 ]; then
+  orq us retomada atualizar "$US" --chave "$CHAVE" --status cancelada --impedimento "background_retomou_no_envio" --output json >/dev/null 2>&1 || true
+  emitir background_ativo aguardar "processo em segundo plano detectado antes do envio; prompt não enviado" \
+    --arg agente "$AGENTE" --arg us "$US"
+  exit 11
+elif [ "$f_rc2" -ne 0 ]; then
+  orq us retomada atualizar "$US" --chave "$CHAVE" --status impedida --impedimento "observacao_filhos_incerta_no_envio" --output json >/dev/null 2>&1 || true
+  emitir ocioso_sem_relatorio impedimento "falha ao revalidar filhos antes do envio; prompt não enviado" \
+    --arg agente "$AGENTE" --arg us "$US" --arg impedimento "observacao_filhos_incerta_no_envio" --argjson bloqueia_apenas_us true
+  exit 14
 fi
 
 # 7. Envio único do prompt na mesma sessão
@@ -235,12 +310,19 @@ p_out=$("$WORKERS" prompt "$AGENTE" "$PROMPT" --timeout "$TIMEOUT_MS" 2>&1) || p
 if [ "$p_rc" -eq 0 ]; then
   orq us retomada atualizar "$US" --chave "$CHAVE" --status enviada --output json >/dev/null 2>&1 || true
   emitir ocioso_sem_relatorio retomado "sessão $AGENTE retomada com sucesso (chave $CHAVE)" \
-    --arg agente "$AGENTE" --arg us "$US" --arg chave "$CHAVE" --argjson envio "$p_out"
+    --arg agente "$AGENTE" --arg us "$US" --arg chave "$CHAVE" --arg pane "$pane_obs2" --argjson envio "$p_out"
   exit 0
 fi
 
-# Falha ao enviar prompt (pane sumiu, blocked, erro) -> registra impedimento sem travar outras US
+# S3: diferencia timeout incerto (código 3: pode ter sido entregue!) de recusa comprovada antes do envio (4/5)
 imp_envio=$(jq -r '.sinal // "falha_envio"' <<<"$p_out" 2>/dev/null || echo "falha_envio")
+if [ "$p_rc" -eq 3 ]; then
+  orq us retomada atualizar "$US" --chave "$CHAVE" --status incerta --impedimento "timeout_nao_confirmado" --output json >/dev/null 2>&1 || true
+  emitir ocioso_sem_relatorio envio_incerto "timeout sem confirmação ao retomar $AGENTE; tentativa mantida como incerta para impedir reenvio duplicado" \
+    --arg agente "$AGENTE" --arg us "$US" --arg chave "$CHAVE" --arg impedimento "timeout_nao_confirmado" --argjson bloqueia_apenas_us true
+  exit 15
+fi
+
 orq us retomada atualizar "$US" --chave "$CHAVE" --status impedida --impedimento "falha_prompt:${imp_envio}" --output json >/dev/null 2>&1 || true
 emitir ocioso_sem_relatorio impedimento "falha ao retomar sessão $AGENTE ($imp_envio); impedimento registrado e demais US seguem" \
   --arg agente "$AGENTE" --arg us "$US" --arg impedimento "falha_prompt:${imp_envio}" --argjson bloqueia_apenas_us true

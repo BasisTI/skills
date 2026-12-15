@@ -311,13 +311,25 @@ while :; do
     fi
 
     # idle/done/desconhecido: há shell ou Monitor em background no pane?
-    # (falha na leitura vale como "sem filho": o comportamento de antes)
+    # S2: falha na leitura de filhos (código != 0 e != 10) NÃO prova fim do background!
+    # Preserva o estado anterior de background e conta como falha de observação do Herdr.
     bg=0
     pids=""
     saida_filhos=$(chamar "$WORKERS" filhos "${AGENTES[$i]}" 2>/dev/null) && cod=0 || cod=$?
     if [ "$cod" -eq 10 ]; then
       bg=1
       pids=$(jq -r '[.filhos[]? | "\(.nome)(\(.pid))"] | join(" ")' <<<"$saida_filhos" 2>/dev/null || true)
+    elif [ "$cod" -ne 0 ]; then
+      # Em --sair-pos-background ou quando já havia filho ativo, falha de leitura é incerteza
+      # (não pode emitir pos-background nem derrubar com_filho).
+      if [ "$SAIR_POS_BG" -eq 1 ] || [ "${com_filho[$i]}" -eq 1 ]; then
+        falhas[i]=$((falhas[i] + 1))
+        printf 'espera-onda: aviso=observacao_incerta agente=%s filhos_codigo=%s\n' "${AGENTES[$i]}" "$cod"
+        if [ "${falhas[$i]}" -ge "$FALHAS_MAX" ]; then
+          fim 8 herdr-indisponivel "observação de filhos de ${AGENTES[$i]} falhou $FALHAS_MAX voltas seguidas (último código $cod)"
+        fi
+        continue
+      fi
     fi
 
     # Transição de background ativo -> cessou sem relatório válido:

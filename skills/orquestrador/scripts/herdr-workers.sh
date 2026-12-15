@@ -242,16 +242,24 @@ cmd_prompt() {
 
 cmd_estado() {
   [ $# -eq 1 ] && [ -n "$1" ] || uso "estado exige <agente>"
-  local agente="$1" st
-  st=$(status_do_agente "$agente")
+  local agente="$1" out rc=0 cod st pane=""
+  out=$(herdr agent get "$agente" 2>&1) || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    cod=$(codigo_do_erro "$out")
+    if [ "$cod" = "agent_not_found" ]; then st=sumiu; else st=erro; fi
+  else
+    st=$(jq -r '.result.agent.agent_status // ""' <<<"$out" 2>/dev/null || true)
+    pane=$(jq -r '.result.agent.pane_id // ""' <<<"$out" 2>/dev/null || true)
+    [ -n "$st" ] || st=desconhecido
+  fi
   case "$st" in
-    working) emitir working "$agente está working" --arg agente "$agente" --arg estado "$st"; exit 0 ;;
-    idle) emitir idle "$agente está idle" --arg agente "$agente" --arg estado "$st"; exit 10 ;;
-    blocked) emitir blocked "$agente está blocked" --arg agente "$agente" --arg estado "$st"; exit 11 ;;
-    done) emitir "done" "$agente está done" --arg agente "$agente" --arg estado "$st"; exit 12 ;;
-    sumiu) emitir sumiu "$agente não existe (agent_not_found)" --arg agente "$agente" --arg estado "$st"; exit 13 ;;
-    erro) emitir erro "herdr agent get falhou para $agente" --arg agente "$agente" --arg estado "$st"; exit 1 ;;
-    *) emitir desconhecido "$agente com status não classificado: $st" --arg agente "$agente" --arg estado "$st"; exit 14 ;;
+    working) emitir working "$agente está working" --arg agente "$agente" --arg estado "$st" --arg pane "$pane"; exit 0 ;;
+    idle) emitir idle "$agente está idle" --arg agente "$agente" --arg estado "$st" --arg pane "$pane"; exit 10 ;;
+    blocked) emitir blocked "$agente está blocked" --arg agente "$agente" --arg estado "$st" --arg pane "$pane"; exit 11 ;;
+    done) emitir "done" "$agente está done" --arg agente "$agente" --arg estado "$st" --arg pane "$pane"; exit 12 ;;
+    sumiu) emitir sumiu "$agente não existe (agent_not_found)" --arg agente "$agente" --arg estado "$st" --arg pane "$pane"; exit 13 ;;
+    erro) emitir erro "herdr agent get falhou para $agente" --arg agente "$agente" --arg estado "$st" --arg pane "$pane"; exit 1 ;;
+    *) emitir desconhecido "$agente com status não classificado: $st" --arg agente "$agente" --arg estado "$st" --arg pane "$pane"; exit 14 ;;
   esac
 }
 

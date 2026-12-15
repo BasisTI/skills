@@ -1,7 +1,7 @@
 #!/bin/bash
 # Registra achado de revisão por classe de causa e PR na Central (`orq`) e,
-# na 2ª ocorrência instrui matriz de variantes, na 3ª cria (idempotentemente)
-# uma única pendência de decisão com evidências e alternativas (US #145).
+# na 2ª ocorrência instrui matriz de variantes, na 3ª cria (idempotentemente, sem colisão
+# entre repositórios/PRs/ciclos) uma única pendência de decisão com evidências e alternativas (US #145).
 #
 # Também suporta aprovação de PR no SHA (`--aprovar-pr`) para impedir reabertura
 # com SHA inalterado.
@@ -16,7 +16,7 @@
 #
 # Saída: objeto JSON numa linha.
 # Códigos de saída:
-#   0  registrado (corrigir_caso, corrigir_classe_com_matriz, interromper_e_decidir ou pr_aprovada)
+#   0  registrado (corrigir_caso, corrigir_classe_com_matriz, interromper_e_decidir, decisao_resolvida ou pr_aprovada)
 #   3  PR já aprovada no mesmo SHA (reabertura recusada)
 #   2  uso / ambiente
 #   1  erro da Central
@@ -120,22 +120,31 @@ fi
 
 acao=$(jq -r '.avaliacao.acao // "corrigir_caso"' <<<"$out")
 ocorrencias=$(jq -r '.avaliacao.ocorrencias_rodadas // 1' <<<"$out")
+ciclo=$(jq -r '.achado.ciclo // 1' <<<"$out")
 pend_arquivo=""
+aviso=""
 
-# Na 3ª ocorrência, gera (uma única vez, slug determinístico) o arquivo Markdown de decisão
-if [ "$acao" = "interromper_e_decidir" ] && [ -n "$PENDENCIAS_DIR" ]; then
-  mkdir -p "$PENDENCIAS_DIR"
-  pr_num=$(printf '%s' "$PR_URL" | grep -oE '[0-9]+$' || echo "pr")
-  slug=$(printf 'decisao-%s-pr%s' "$CLASSE" "$pr_num" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_-' '-' | cut -c1-60 | sed 's/-$//')
-  pend_arquivo="${PENDENCIAS_DIR}/${slug}.md"
-  if [ ! -e "$pend_arquivo" ]; then
-    variantes_md=$(jq -r '.avaliacao.variantes_anteriores[]? | "- " + .' <<<"$out")
-    modelos_txt=$(jq -r '.avaliacao.modelos_envolvidos | join(", ")' <<<"$out")
-    tmp="${PENDENCIAS_DIR}/.${slug}.md.tmp"
-    cat >"$tmp" <<EOF
+# S5: na 3ª ocorrência, gera (uma única vez, slug determinístico com repo + PR + ciclo + classe + hash curto
+# e escrita concorrente segura) o arquivo Markdown completo de decisão.
+if [ "$acao" = "interromper_e_decidir" ]; then
+  if [ -z "$PENDENCIAS_DIR" ]; then
+    aviso="pendencias_dir_nao_informado"
+  else
+    mkdir -p "$PENDENCIAS_DIR"
+    repo=$(printf '%s' "$PR_URL" | sed -E 's#^https?://[^/]+/##; s#/(pull|-/merge_requests)/[0-9]+.*$##; s#.*/##' | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_-' '-')
+    pr_num=$(printf '%s' "$PR_URL" | grep -oE '[0-9]+$' || echo "pr")
+    hash6=$(printf '%s|%s|%s' "$PR_URL" "$ciclo" "$CLASSE" | sha256sum | cut -c1-6)
+    base_slug=$(printf 'dec-%s-pr%s-c%s-%s' "$repo" "$pr_num" "$ciclo" "$CLASSE" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_-' '-' | sed -E 's/-+/-/g; s/^-//; s/-$//' | cut -c1-52 | sed 's/-$//')
+    slug="${base_slug}-${hash6}"
+    pend_arquivo="${PENDENCIAS_DIR}/${slug}.md"
+    if [ ! -e "$pend_arquivo" ]; then
+      variantes_md=$(jq -r '.avaliacao.variantes_anteriores[]? | "- " + .' <<<"$out")
+      modelos_txt=$(jq -r '.avaliacao.modelos_envolvidos | join(", ")' <<<"$out")
+      tmp=$(mktemp "${PENDENCIAS_DIR}/.${slug}.XXXXXX.tmp")
+      cat >"$tmp" <<EOF
 ---
 tipo: decisao
-titulo: Recorrência da classe ${CLASSE} na PR ${PR_URL} (${ocorrencias}ª ocorrência)
+titulo: Recorrência da classe ${CLASSE} na PR ${repo}#${pr_num} (${ocorrencias}ª ocorrência, ciclo ${ciclo})
 autor: ${AUTOR}
 opcoes:
   - id: 1
@@ -147,13 +156,13 @@ opcoes:
     descricao: Encerra o ciclo atual registrando limite explícito no relatório e abrindo story dedicada se necessário; mantém escopo menor agora.
 ---
 ## Contexto
-A classe de causa \`${CLASSE}\` recorreu em ${ocorrencias} rodadas distintas na PR ${PR_URL} (US ${US}, modelos envolvidos: ${modelos_txt:-nao_informado}).
+A classe de causa \`${CLASSE}\` recorreu em ${ocorrencias} rodadas distintas na PR ${PR_URL} (US ${US}, ciclo ${ciclo}, modelos envolvidos: ${modelos_txt:-nao_informado}).
 
 Variantes registradas:
 ${variantes_md}
 
 ## Pergunta
-Como devemos prosseguir diante da 3ª ocorrência da classe \`${CLASSE}\` nesta PR: redesenhar a invariante antes de nova rodada ou aceitar o limite documentado?
+Como devemos prosseguir diante da ${ocorrencias}ª ocorrência da classe \`${CLASSE}\` nesta PR (${repo}#${pr_num}): redesenhar a invariante antes de nova rodada ou aceitar o limite documentado?
 
 ## Recomendação
 Opção 1 (redesenhar a invariante da classe antes de nova rodada), para interromper o acúmulo de devoluções pontuais no mesmo desenho.
@@ -163,17 +172,24 @@ Apenas novas rodadas de correção da PR ${PR_URL} na US ${US}. Demais PRs já a
 
 ## Evidências
 - PR: ${PR_URL}
-- Classe de causa: ${CLASSE} (${ocorrencias} rodadas)
+- Classe de causa: ${CLASSE} (${ocorrencias} rodadas, ciclo ${ciclo})
 - SHA mais recente: ${SHA:-nao_informado}
 - Última variante: ${VARIANTE}
 EOF
-    mv "$tmp" "$pend_arquivo"
+      # Escrita concorrente segura: link atômico falha se outro processo já criou o destino
+      if ! ln "$tmp" "$pend_arquivo" 2>/dev/null; then
+        rm -f "$tmp"
+      else
+        rm -f "$tmp"
+      fi
+    fi
   fi
 fi
 
 jq -cn \
   --arg sinal "$acao" \
   --arg pendencia_arquivo "$pend_arquivo" \
+  --arg aviso "$aviso" \
   --argjson resultado "$out" \
-  '{sinal: $sinal, pendencia_arquivo: (if $pendencia_arquivo == "" then null else $pendencia_arquivo end), resultado: $resultado}'
+  '{sinal: $sinal, pendencia_arquivo: (if $pendencia_arquivo == "" then null else $pendencia_arquivo end), aviso: (if $aviso == "" then null else $aviso end), resultado: $resultado}'
 exit 0

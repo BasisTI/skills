@@ -78,6 +78,16 @@ else
   falhas=$((falhas + 1))
 fi
 
+# S5: mesma US, mesmo número #76 e mesma classe, mas OUTRO repositório (BasisTI/skills#76) -> slug distinto!
+out5=$("$SCRIPT" --us orq/143 --rodada 5 --pr https://github.com/BasisTI/skills/pull/76 --classe aceite_indevido_ci --severidade bloqueante --variante "skills-var" --pendencias-dir "$PEND_DIR")
+arq5=$(jq -r '.pendencia_arquivo' <<<"$out5")
+if [ -f "$arq5" ] && [ "$arq5" != "$arq" ] && [ "$(ls -1 "$PEND_DIR"/*.md | wc -l)" -eq 2 ]; then
+  echo "ok   S5: PR #76 de outro repositório gera arquivo de pendência distinto (sem colisão)"
+else
+  echo "FAIL S5: colisão de slug entre BasisTI/orq#76 e BasisTI/skills#76 ($arq vs $arq5)"
+  falhas=$((falhas + 1))
+fi
+
 # Aprovar PR e recusar reabertura no mesmo SHA
 out_ap=$("$SCRIPT" --aprovar-pr --us orq/143 --rodada 9 --pr https://github.com/BasisTI/skills/pull/100 --sha aaaaaaa1111111)
 if [ "$(jq -r '.sinal' <<<"$out_ap")" = "pr_aprovada" ]; then

@@ -25,13 +25,18 @@ case "$cmd:$sub" in
   agent:get)
     ag="$1"
     st=$(cat "$TEST_STATE/status_$ag" 2>/dev/null || echo "done")
+    pn=$(cat "$TEST_STATE/pane_$ag" 2>/dev/null || echo "w1:p31")
     if [ "$st" = "sumiu" ]; then
       echo '{"error":{"code":"agent_not_found","message":"not found"}}'
       exit 1
     fi
-    printf '{"result":{"agent":{"name":"%s","agent_status":"%s","pane_id":"w1:p31"}}}\n' "$ag" "$st"
+    printf '{"result":{"agent":{"name":"%s","agent_status":"%s","pane_id":"%s"}}}\n' "$ag" "$st" "$pn"
     exit 0 ;;
   pane:process-info)
+    if [ -f "$TEST_STATE/procinfo_falha" ]; then
+      echo '{"error":{"code":"internal","message":"process-info failed"}}'
+      exit 1
+    fi
     if [ -f "$TEST_STATE/bg_ativo" ]; then
       echo '{"result":{"process_info":{"foreground_processes":[{"pid":100}]}}}'
     else
@@ -41,6 +46,10 @@ case "$cmd:$sub" in
   agent:prompt)
     ag="$1"
     echo "$ag" >>"$TEST_STATE/prompts.log"
+    if [ -f "$TEST_STATE/prompt_timeout" ]; then
+      echo '{"error":{"code":"timeout","message":"timed out"}}'
+      exit 1
+    fi
     if [ -f "$TEST_STATE/prompt_falha" ]; then
       echo '{"error":{"code":"agent_not_found","message":"gone"}}'
       exit 1
@@ -85,6 +94,13 @@ Rodada: 6
 SHA: 0bc48059b5d9948237395c59d04a0d2dab65871c
 Evidências: concluído no instante
 R
+  fi
+  if [ -f "$TEST_STATE/pend_no_envio" ]; then
+    touch "$TEST_STATE/pend_aberta"
+  fi
+  if printf '%s\n' "$*" | grep -q -- "--dry-run"; then
+    echo '{"autorizada":true,"acao":"dry_run","bloqueia_apenas_us":true}'
+    exit 0
   fi
   if [ -f "$TEST_STATE/orq_duplicada" ]; then
     echo '{"autorizada":false,"acao":"ja_em_andamento","duplicada":true,"bloqueia_apenas_us":true}'
@@ -202,7 +218,64 @@ assert_case "falha da sessão registra impedimento" 14 ocioso_sem_relatorio impe
   --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --chave k-fail
 rm -f "$STATE/prompt_falha"
 
-# 9. espera-onda.sh com --sha/--rodada rejeita relatório de outro SHA e sai em pos-background (11)
+# 9. S2 variante 1: pane no Herdr diverge do pane autorizado -> impede sem enviar prompt!
+rm -f "$REL" "$STATE/prompts.log"
+echo "w1:p99" >"$STATE/pane_exec1"
+assert_case "S2.1: pane divergente no Herdr impede envio" 14 ocioso_sem_relatorio impedimento \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-pane-div
+if [ -f "$STATE/prompts.log" ]; then
+  echo "FAIL S2.1: não deveria enviar prompt quando pane diverge"
+  falhas=$((falhas + 1))
+else
+  echo "ok   S2.1: zero prompts enviados em pane divergente"
+fi
+rm -f "$STATE/pane_exec1"
+
+# 10. S2 variante 2: falha de process-info impede envio (incerteza de observação)
+rm -f "$REL" "$STATE/prompts.log"
+touch "$STATE/procinfo_falha"
+assert_case "S2.2: falha de process-info impede retomada" 14 ocioso_sem_relatorio impedimento \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-proc-fail
+rm -f "$STATE/procinfo_falha"
+
+# 11. S2 variante 3: pendência aberta ENTRE autorização e envio cancela sem enviar prompt!
+rm -f "$REL" "$STATE/prompts.log" "$STATE/pend_aberta"
+touch "$STATE/pend_no_envio"
+assert_case "S2.3: pendência aberta entre autorização e envio cancela envio" 12 espera_decisao aguardar_decisao \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --onda 435 --pane w1:p31 --chave k-pend-meio
+if [ -f "$STATE/prompts.log" ]; then
+  echo "FAIL S2.3: não deveria enviar prompt com pendência aberta antes do envio"
+  falhas=$((falhas + 1))
+else
+  echo "ok   S2.3: zero prompts enviados quando pendência abriu antes do envio"
+fi
+rm -f "$STATE/pend_no_envio" "$STATE/pend_aberta"
+
+# 12. S3: timeout incerto (nao_confirmado) marca status 'incerta' e sai 15
+rm -f "$REL" "$STATE/orq.log"
+touch "$STATE/prompt_timeout"
+assert_case "S3: timeout incerto grava status incerta (saída 15)" 15 ocioso_sem_relatorio envio_incerto \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-tout
+if grep -q -- "--status incerta" "$STATE/orq.log"; then
+  echo "ok   S3: Central recebeu --status incerta"
+else
+  echo "FAIL S3: esperava --status incerta no orq.log"
+  falhas=$((falhas + 1))
+fi
+rm -f "$STATE/prompt_timeout"
+
+# 13. S4: --dry-run repassa --dry-run à Central e não envia prompt
+rm -f "$REL" "$STATE/prompts.log"
+assert_case "S4: dry-run não envia prompt nem grava tentativa" 0 ocioso_sem_relatorio dry_run \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-dry --dry-run
+if [ -f "$STATE/prompts.log" ]; then
+  echo "FAIL S4: dry-run não deveria enviar prompt"
+  falhas=$((falhas + 1))
+else
+  echo "ok   S4: dry-run não enviou prompt"
+fi
+
+# 14. espera-onda.sh com --sha/--rodada rejeita relatório de outro SHA e sai em pos-background (11)
 cat >"$REL" <<'EOF'
 # Relatório R5
 Rodada: 5

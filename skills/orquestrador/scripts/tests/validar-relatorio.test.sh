@@ -77,6 +77,31 @@ Evidências: go test -race ./... verde
 EOF
 check "relatório válido com prefixo SHA" 0 ok --arquivo "$TMP/valido.md" --rodada 6 --sha 0bc4805
 
+# 8. S1 regressão: frase 'Base da rodada R9: f85b180' NÃO pode validar R9/f85b180!
+cat >"$TMP/falso_base.md" <<'EOF'
+# Entrega R2
+SHA: aaaaaaa
+Base da rodada R9: f85b180
+Evidências: ok
+EOF
+check "S1: base/histórico não libera R9/f85b180" 1 rodada_divergente --arquivo "$TMP/falso_base.md" --rodada 9 --sha f85b180
+
+# 9. S1 regressão: relatório real no formato tabela + menção narrativa de 'em andamento' DEVE passar!
+cat >"$TMP/real_r1.md" <<'EOF'
+# Relatório de Implementação — R1 — US orq #145
+- **Rodada:** 1 (R1)
+
+## PRs Draft e SHAs
+| Repositório | PR Draft | Branch | SHA Head |
+| --- | --- | --- | --- |
+| `BasisTI/orq` | orq#78 | feat/TG-145 | `f85b1800678e67f7b5e1429b150caf96786d0059` |
+
+## Evidências
+- Validador rejeita marcadores como `em andamento` no campo de status.
+- Todos os testes passaram.
+EOF
+check "S1: relatório real R1 com tabela e narrativa 'em andamento' é aceito" 0 ok --arquivo "$TMP/real_r1.md" --rodada 1 --sha f85b1800678e67f7b5e1429b150caf96786d0059
+
 if [ "$falhas" -gt 0 ]; then
   echo "FALHOU: $falhas caso(s)"
   exit 1
