@@ -129,6 +129,16 @@ cat >"$TMP/tabela_base.md" <<'EOF'
 EOF
 check "S1 R3: coluna Base da tabela não libera SHA Head" 1 sha_divergente --arquivo "$TMP/tabela_base.md" --rodada 2 --sha dd3bb69
 
+# 13. S1 R3: seção ## Testes com subseção ### repo preenchida é aceita
+cat >"$TMP/subsecao_ok.md" <<'EOF'
+# Entrega R3
+SHA: 8ae06ff
+## Testes e evidências
+### BasisTI/orq
+- go test -race ./... aprovado
+EOF
+check "S1 R3: seção ## Testes com subseção ### preenchida é aceita" 0 ok --arquivo "$TMP/subsecao_ok.md" --rodada 3 --sha 8ae06ff
+
 if [ "$falhas" -gt 0 ]; then
   echo "FALHOU: $falhas caso(s)"
   exit 1

@@ -150,14 +150,19 @@ def tem_evidencia_preenchida(linhas: list[str]) -> bool:
             val = m.group(1).strip(" `*-_")
             if val and not INCOMPLETO_VALOR_RE.search(val):
                 return True
-    # 2. Seção ## Evidências / ## Testes / ... com pelo menos 1 linha de conteúdo real antes do próximo heading
-    em_secao = False
+    # 2. Seção ## Evidências / ## Testes / ... com pelo menos 1 linha de conteúdo real
+    # (incluindo conteúdo dentro de subseções ### pertencentes à mesma seção)
+    nivel_secao = 0
     for ln in linhas:
         st = ln.strip()
         if st.startswith("#"):
-            em_secao = bool(SECAO_EVIDENCIA_RE.match(st))
+            nivel = len(st) - len(st.lstrip("#"))
+            if SECAO_EVIDENCIA_RE.match(st):
+                nivel_secao = nivel
+            elif nivel_secao > 0 and nivel <= nivel_secao:
+                nivel_secao = 0
             continue
-        if em_secao and st and not st.startswith("<!--"):
+        if nivel_secao > 0 and st and not st.startswith("<!--"):
             if not INCOMPLETO_VALOR_RE.fullmatch(st.strip(" -*`")):
                 return True
     return False
