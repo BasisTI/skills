@@ -1,0 +1,104 @@
+#!/bin/bash
+# Testes de scripts/registrar-recorrencia.sh (US #145).
+
+set -euo pipefail
+
+AQUI=$(cd "${BASH_SOURCE[0]%/*}" && pwd)
+SCRIPT="$AQUI/../registrar-recorrencia.sh"
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+FAKEBIN="$TMP/bin"
+PEND_DIR="$TMP/pendencias"
+STATE="$TMP/state"
+mkdir -p "$FAKEBIN" "$PEND_DIR" "$STATE"
+export PATH="$FAKEBIN:$PATH"
+export TEST_STATE="$STATE"
+
+cat >"$FAKEBIN/orq" <<'EOF'
+#!/bin/bash
+if [ "$1" = "us" ] && [ "$2" = "pr-aprovar" ]; then
+  echo '{"pr_url":"https://github.com/BasisTI/skills/pull/100","sha":"aaaaaaa1111111","rodada":9}'
+  exit 0
+fi
+if [ "$1" = "us" ] && [ "$2" = "achado" ]; then
+  if [ -f "$TEST_STATE/pr_aprovada" ]; then
+    echo '{"error":{"code":"pr_ja_aprovada_mesmo_sha","cause":"PR já aprovada"}}'
+    exit 1
+  fi
+  n=$(cat "$TEST_STATE/count" 2>/dev/null || echo 0)
+  n=$((n + 1))
+  echo "$n" >"$TEST_STATE/count"
+  acao="corrigir_caso"
+  [ "$n" -eq 2 ] && acao="corrigir_classe_com_matriz"
+  [ "$n" -ge 3 ] && acao="interromper_e_decidir"
+  printf '{"achado":{"rodada":%d,"classe_causa":"aceite_indevido_ci"},"avaliacao":{"ocorrencias_rodadas":%d,"acao":"%s","variantes_anteriores":["r1: checks homonimos","r3: resposta parcial","r5: reinicio"],"modelos_envolvidos":["gemini-4-neon-medium","claude-opus-5-5"]}}\n' "$n" "$n" "$acao"
+  exit 0
+fi
+exit 1
+EOF
+chmod +x "$FAKEBIN/orq"
+
+falhas=0
+
+# 1ª ocorrência -> corrigir_caso
+out1=$("$SCRIPT" --us orq/143 --rodada 1 --pr https://github.com/BasisTI/orq/pull/76 --classe aceite_indevido_ci --severidade bloqueante --variante "checks homonimos" --pendencias-dir "$PEND_DIR")
+if [ "$(jq -r '.sinal' <<<"$out1")" = "corrigir_caso" ] && [ "$(ls -A "$PEND_DIR" | wc -l)" -eq 0 ]; then
+  echo "ok   1ª ocorrência -> corrigir_caso sem abrir pendência"
+else
+  echo "FAIL 1ª ocorrência: $out1"
+  falhas=$((falhas + 1))
+fi
+
+# 2ª ocorrência -> corrigir_classe_com_matriz
+out2=$("$SCRIPT" --us orq/143 --rodada 3 --pr https://github.com/BasisTI/orq/pull/76 --classe aceite_indevido_ci --severidade bloqueante --variante "resposta parcial" --regressao --pendencias-dir "$PEND_DIR")
+if [ "$(jq -r '.sinal' <<<"$out2")" = "corrigir_classe_com_matriz" ]; then
+  echo "ok   2ª ocorrência -> corrigir_classe_com_matriz"
+else
+  echo "FAIL 2ª ocorrência: $out2"
+  falhas=$((falhas + 1))
+fi
+
+# 3ª ocorrência -> interromper_e_decidir + cria arquivo único de pendência Markdown completa
+out3=$("$SCRIPT" --us orq/143 --rodada 5 --pr https://github.com/BasisTI/orq/pull/76 --classe aceite_indevido_ci --severidade bloqueante --variante "reinicio" --falso-aceite --pendencias-dir "$PEND_DIR")
+arq=$(jq -r '.pendencia_arquivo' <<<"$out3")
+if [ "$(jq -r '.sinal' <<<"$out3")" = "interromper_e_decidir" ] && [ -f "$arq" ] && grep -q "## Contexto" "$arq" && grep -q "## Recomendação" "$arq" && grep -q "## Evidências" "$arq"; then
+  echo "ok   3ª ocorrência -> interromper_e_decidir e cria pendência Markdown completa"
+else
+  echo "FAIL 3ª ocorrência: $out3"
+  falhas=$((falhas + 1))
+fi
+
+# 4ª ocorrência -> não cria segunda pendência (idempotente)
+out4=$("$SCRIPT" --us orq/143 --rodada 6 --pr https://github.com/BasisTI/orq/pull/76 --classe aceite_indevido_ci --severidade serio --variante "quarta" --pendencias-dir "$PEND_DIR")
+if [ "$(ls -1 "$PEND_DIR"/*.md | wc -l)" -eq 1 ]; then
+  echo "ok   4ª ocorrência preserva única pendência"
+else
+  echo "FAIL criou mais de uma pendência"
+  falhas=$((falhas + 1))
+fi
+
+# Aprovar PR e recusar reabertura no mesmo SHA
+out_ap=$("$SCRIPT" --aprovar-pr --us orq/143 --rodada 9 --pr https://github.com/BasisTI/skills/pull/100 --sha aaaaaaa1111111)
+if [ "$(jq -r '.sinal' <<<"$out_ap")" = "pr_aprovada" ]; then
+  echo "ok   --aprovar-pr registra aprovação da PR no SHA"
+else
+  echo "FAIL --aprovar-pr: $out_ap"
+  falhas=$((falhas + 1))
+fi
+
+touch "$STATE/pr_aprovada"
+rc_re=0
+out_re=$("$SCRIPT" --us orq/143 --rodada 10 --pr https://github.com/BasisTI/skills/pull/100 --classe qualquer --severidade serio --variante "reabrir" --sha aaaaaaa1111111) || rc_re=$?
+if [ "$rc_re" -eq 3 ] && [ "$(jq -r '.sinal' <<<"$out_re")" = "pr_ja_aprovada_mesmo_sha" ]; then
+  echo "ok   PR aprovada no mesmo SHA recusa reabertura (saída 3)"
+else
+  echo "FAIL reabertura PR aprovada: rc=$rc_re out=$out_re"
+  falhas=$((falhas + 1))
+fi
+
+if [ "$falhas" -gt 0 ]; then
+  echo "FALHOU: $falhas caso(s)"
+  exit 1
+fi
+echo "OK: todos os casos de registrar-recorrencia.sh passaram"

@@ -1,0 +1,229 @@
+#!/bin/bash
+# Testes de scripts/retomar-worker.sh e novas flags de espera-onda.sh (US #145).
+# Usa herdr, orq e ps simulados no PATH; nenhuma sessão real é acionada.
+
+set -euo pipefail
+
+AQUI=$(cd "${BASH_SOURCE[0]%/*}" && pwd)
+RETOMAR="$AQUI/../retomar-worker.sh"
+ESPERA="$AQUI/../espera-onda.sh"
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+FAKEBIN="$TMP/bin"
+STATE="$TMP/state"
+mkdir -p "$FAKEBIN" "$STATE"
+export PATH="$FAKEBIN:$PATH"
+export TEST_STATE="$STATE"
+
+# Herdr simulado
+cat >"$FAKEBIN/herdr" <<'EOF'
+#!/bin/bash
+cmd="$1"; shift
+sub="${1:-}"; shift || true
+case "$cmd:$sub" in
+  agent:get)
+    ag="$1"
+    st=$(cat "$TEST_STATE/status_$ag" 2>/dev/null || echo "done")
+    if [ "$st" = "sumiu" ]; then
+      echo '{"error":{"code":"agent_not_found","message":"not found"}}'
+      exit 1
+    fi
+    printf '{"result":{"agent":{"name":"%s","agent_status":"%s","pane_id":"w1:p31"}}}\n' "$ag" "$st"
+    exit 0 ;;
+  pane:process-info)
+    if [ -f "$TEST_STATE/bg_ativo" ]; then
+      echo '{"result":{"process_info":{"foreground_processes":[{"pid":100}]}}}'
+    else
+      echo '{"result":{"process_info":{"foreground_processes":[{"pid":999}]}}}'
+    fi
+    exit 0 ;;
+  agent:prompt)
+    ag="$1"
+    echo "$ag" >>"$TEST_STATE/prompts.log"
+    if [ -f "$TEST_STATE/prompt_falha" ]; then
+      echo '{"error":{"code":"agent_not_found","message":"gone"}}'
+      exit 1
+    fi
+    echo '{"result":{"ok":true}}'
+    exit 0 ;;
+esac
+exit 1
+EOF
+chmod +x "$FAKEBIN/herdr"
+
+# ps simulado (para herdr-workers.sh filhos)
+cat >"$FAKEBIN/ps" <<'EOF'
+#!/bin/bash
+if [ -f "$TEST_STATE/bg_ativo" ]; then
+  printf '  100     1 agy\n  200   100 bash\n'
+else
+  printf '  999     1 agy\n'
+fi
+EOF
+chmod +x "$FAKEBIN/ps"
+
+# orq simulado
+cat >"$FAKEBIN/orq" <<'EOF'
+#!/bin/bash
+echo "$*" >>"$TEST_STATE/orq.log"
+if [ "$1" = "pend" ] && [ "$2" = "list" ]; then
+  if [ -f "$TEST_STATE/pend_aberta" ]; then
+    echo '[{"chave":"orq/143#P1","us":"orq/143","estado":"aberta"}]'
+  else
+    echo '[]'
+  fi
+  exit 0
+fi
+if [ "$1" = "us" ] && [ "$2" = "retomada" ] && [ "$3" = "solicitar" ]; then
+  # Simula relatório aparecendo EXATAMENTE no instante da retomada
+  if [ -f "$TEST_STATE/relatorio_no_instante" ]; then
+    alvo=$(cat "$TEST_STATE/relatorio_no_instante")
+    cat >"$alvo" <<'R'
+# Relatório R6
+Rodada: 6
+SHA: 0bc48059b5d9948237395c59d04a0d2dab65871c
+Evidências: concluído no instante
+R
+  fi
+  if [ -f "$TEST_STATE/orq_duplicada" ]; then
+    echo '{"autorizada":false,"acao":"ja_em_andamento","duplicada":true,"bloqueia_apenas_us":true}'
+    exit 0
+  fi
+  if [ -f "$TEST_STATE/orq_impedimento" ]; then
+    echo '{"autorizada":false,"acao":"impedimento","impedimento":"limite_tentativas_atingido:2/2","bloqueia_apenas_us":true}'
+    exit 0
+  fi
+  echo '{"autorizada":true,"acao":"retomar","bloqueia_apenas_us":true,"retomada":{"chave":"k1","tentativa":1,"max_tentativas":2,"status":"autorizada"}}'
+  exit 0
+fi
+if [ "$1" = "us" ] && [ "$2" = "retomada" ] && [ "$3" = "atualizar" ]; then
+  echo '{"status":"ok"}'
+  exit 0
+fi
+echo '{}'
+EOF
+chmod +x "$FAKEBIN/orq"
+
+falhas=0
+assert_case() {
+  local nome="$1" esp_rc="$2" esp_estado="$3" esp_acao="$4"
+  shift 4
+  local out rc=0
+  out=$("$RETOMAR" "$@" 2>&1) || rc=$?
+  local est ac
+  est=$(jq -r '.estado // ""' <<<"$out" 2>/dev/null || true)
+  ac=$(jq -r '.acao // ""' <<<"$out" 2>/dev/null || true)
+  if [ "$rc" -eq "$esp_rc" ] && [ "$est" = "$esp_estado" ] && [ "$ac" = "$esp_acao" ]; then
+    echo "ok   $nome"
+  else
+    echo "FAIL $nome (rc=$rc/$esp_rc estado=$est/$esp_estado acao=$ac/$esp_acao out=$out)"
+    falhas=$((falhas + 1))
+  fi
+}
+
+REL="$TMP/relatorio.md"
+SHA="0bc4805"
+
+# 1. Entrega válida
+cat >"$REL" <<'EOF'
+# Relatório R6
+Rodada: 6
+SHA: 0bc48059b5d9948237395c59d04a0d2dab65871c
+Evidências: ok
+EOF
+assert_case "entrega válida libera revisão" 0 entrega_valida liberar_revisao \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --chave k-val
+
+# 2. Relatório de outro SHA não libera revisão; agente working -> trabalhando
+cat >"$REL" <<'EOF'
+# Relatório R6
+Rodada: 6
+SHA: 1111111111111111
+Evidências: antigo
+EOF
+echo "working" >"$STATE/status_exec1"
+assert_case "SHA errado + working -> trabalhando (não reenvia)" 10 trabalhando aguardar \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --chave k-work
+
+# 3. Agente done com testes em background -> background_ativo (não reenvia)
+echo "done" >"$STATE/status_exec1"
+touch "$STATE/bg_ativo"
+assert_case "done + background ativo -> acompanha sem reenviar" 11 background_ativo aguardar \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --chave k-bg
+rm -f "$STATE/bg_ativo"
+
+# 4. Pendência humana aberta -> espera_decisao (não retoma)
+touch "$STATE/pend_aberta"
+assert_case "pendência humana aberta -> espera_decisao" 12 espera_decisao aguardar_decisao \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --onda 435 --chave k-pend
+rm -f "$STATE/pend_aberta"
+
+# 5. Relatório aparece NO INSTANTE DA RETOMADA -> evitada_por_relatorio, prompt NÃO enviado!
+rm -f "$REL" "$STATE/prompts.log"
+echo "$REL" >"$STATE/relatorio_no_instante"
+assert_case "relatório no instante da retomada evita prompt" 0 entrega_valida evitada_por_relatorio \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --chave k-inst
+if [ -f "$STATE/prompts.log" ]; then
+  echo "FAIL prompt não deveria ter sido enviado quando relatório apareceu no instante"
+  falhas=$((falhas + 1))
+else
+  echo "ok   nenhum prompt enviado quando relatório apareceu no instante"
+fi
+rm -f "$STATE/relatorio_no_instante"
+
+# 6. Ocioso sem relatório após background -> retoma sessão uma única vez
+rm -f "$REL" "$STATE/prompts.log"
+assert_case "ocioso sem relatório -> retoma mesma sessão" 0 ocioso_sem_relatorio retomado \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --chave k-ret1 --fim-testes "2026-12-14T00:25:00Z"
+if [ "$(wc -l <"$STATE/prompts.log")" -eq 1 ]; then
+  echo "ok   prompt enviado exatamente 1 vez"
+else
+  echo "FAIL esperava 1 envio de prompt"
+  falhas=$((falhas + 1))
+fi
+
+# 7. Dois coordenadores / reinício -> ja_em_andamento (sem duplicata)
+rm -f "$STATE/prompts.log"
+touch "$STATE/orq_duplicada"
+assert_case "concorrência/reinício -> ja_em_andamento sem duplicata" 13 ocioso_sem_relatorio ja_em_andamento \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --chave k-dup
+if [ -f "$STATE/prompts.log" ]; then
+  echo "FAIL duplicata não deveria enviar prompt"
+  falhas=$((falhas + 1))
+else
+  echo "ok   nenhum prompt duplicado enviado"
+fi
+rm -f "$STATE/orq_duplicada"
+
+# 8. Falha da sessão no envio do prompt -> impedimento sem travar outras US
+touch "$STATE/prompt_falha"
+assert_case "falha da sessão registra impedimento" 14 ocioso_sem_relatorio impedimento \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --chave k-fail
+rm -f "$STATE/prompt_falha"
+
+# 9. espera-onda.sh com --sha/--rodada rejeita relatório de outro SHA e sai em pos-background (11)
+cat >"$REL" <<'EOF'
+# Relatório R5
+Rodada: 5
+SHA: deadbeef1234
+Evidências: antigo
+EOF
+touch "$STATE/bg_ativo"
+# Remove bg_ativo após 1 segundo em subshell para simular término dos testes
+(sleep 1; rm -f "$STATE/bg_ativo") &
+rc_esp=0
+out_esp=$("$ESPERA" "exec1=$REL" --sha "$SHA" --rodada 6 --sair-pos-background --pos-background-s 0 --intervalo-s 1 --limite-s 6 --parado-s 60 2>&1) || rc_esp=$?
+wait || true
+if [ "$rc_esp" -eq 11 ] && grep -q "sinal=pos-background" <<<"$out_esp" && grep -q "fim_testes_em=" <<<"$out_esp" && grep -q "aviso=relatorio_invalido" <<<"$out_esp"; then
+  echo "ok   espera-onda.sh rejeita relatório antigo/outro SHA e emite sinal 11 pos-background com fim_testes_em"
+else
+  echo "FAIL espera-onda.sh pos-background (rc=$rc_esp out=$out_esp)"
+  falhas=$((falhas + 1))
+fi
+
+if [ "$falhas" -gt 0 ]; then
+  echo "FALHOU: $falhas caso(s)"
+  exit 1
+fi
+echo "OK: todos os casos de retomar-worker.sh e espera-onda.sh (US #145) passaram"
