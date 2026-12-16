@@ -85,7 +85,15 @@ if [ "$APROVAR_PR" -eq 1 ]; then
   args=(us pr-aprovar "$US" --rodada "$RODADA" --pr "$PR_URL" --sha "$SHA" --output json)
   [ -n "$MODELO" ] && args+=(--modelo "$MODELO")
   if out=$(orq "${args[@]}" 2>&1); then
-    jq -cn --arg sinal pr_aprovada --argjson resultado "$out" '{sinal: $sinal, resultado: $resultado}'
+    vigente=$(jq -r '.vigente // false' <<<"$out" 2>/dev/null || echo "false")
+    replay=$(jq -r '.replay_ignorado // false' <<<"$out" 2>/dev/null || echo "false")
+    if [ "$replay" = "true" ] || [ "$vigente" != "true" ]; then
+      jq -cn --arg sinal replay_ignorado --argjson vigente false --argjson resultado "$out" \
+        '{sinal: $sinal, vigente: $vigente, resultado: $resultado}'
+      exit 0
+    fi
+    jq -cn --arg sinal pr_aprovada --argjson vigente true --argjson resultado "$out" \
+      '{sinal: $sinal, vigente: $vigente, resultado: $resultado}'
     exit 0
   else
     jq -cn --arg sinal erro --arg erro "$out" '{sinal: $sinal, erro: $erro}'

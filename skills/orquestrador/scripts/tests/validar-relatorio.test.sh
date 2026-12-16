@@ -187,6 +187,26 @@ EOF
 check "S1 R5: orq#760 na tabela não libera --pr orq#76 (sem prefixo)" 1 sha_ausente --arquivo "$TMP/prefixo.md" --rodada 1 --sha f85b180 --pr https://github.com/BasisTI/orq/pull/76
 check "S1 R5: orq#760 na tabela libera --pr orq#760" 0 ok --arquivo "$TMP/prefixo.md" --rodada 1 --sha f85b180 --pr https://github.com/BasisTI/orq/pull/760
 
+# 18. S1 R6 (repo): organização diferente Outro/orq/pull/76 NÃO casa BasisTI/orq/pull/76!
+cat >"$TMP/outra_org.md" <<'EOF'
+# Entrega R1
+| PR | SHA Head | Versão |
+| --- | --- | --- |
+| https://github.com/Outro/orq/pull/76 | f85b180 | 3 |
+Resultado: OK
+EOF
+check "S1 R6: Outro/orq/pull/76 não libera BasisTI/orq/pull/76" 1 sha_ausente --arquivo "$TMP/outra_org.md" --rodada 1 --sha f85b180 --pr https://github.com/BasisTI/orq/pull/76
+check "S1 R6: Outro/orq/pull/76 libera com mesma organização e extrai versao_encontrada" 0 ok --arquivo "$TMP/outra_org.md" --rodada 1 --sha f85b180 --pr https://github.com/Outro/orq/pull/76
+
+# 19. S1 R6 (texto): relatório textual com PR: skills#76 + SHA: f85b180 NÃO libera BasisTI/orq/pull/76!
+cat >"$TMP/texto_outra_pr.md" <<'EOF'
+# Entrega R1
+PR: skills#76
+SHA: f85b180
+Resultado: OK
+EOF
+check "S1 R6: relatório textual de skills#76 não libera BasisTI/orq/pull/76" 1 pr_divergente --arquivo "$TMP/texto_outra_pr.md" --rodada 1 --sha f85b180 --pr https://github.com/BasisTI/orq/pull/76
+
 if [ "$falhas" -gt 0 ]; then
   echo "FALHOU: $falhas caso(s)"
   exit 1

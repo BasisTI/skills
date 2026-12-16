@@ -469,6 +469,14 @@ else
 fi
 rm -f "$STATE/falha_atualizar" "$STATE/status_central_enviada"
 
+# 25. S2 R6: transmissão usa destino imutável (pane w1:p31) e nunca nome mutável (exec1)!
+if grep -qx "w1:p31" "$STATE/prompts.log" && ! grep -qx "exec1" "$STATE/prompts.log"; then
+  echo "ok   S2 R6: herdr agent prompt recebeu pane imutável w1:p31 (nunca nome mutável)"
+else
+  echo "FAIL S2 R6: esperava w1:p31 no prompts.log, veio $(cat "$STATE/prompts.log" 2>/dev/null)"
+  falhas=$((falhas + 1))
+fi
+
 if [ "$falhas" -gt 0 ]; then
   echo "FALHOU: $falhas caso(s)"
   exit 1
