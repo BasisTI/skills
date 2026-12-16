@@ -88,7 +88,9 @@ if [ "$APROVAR_PR" -eq 1 ]; then
     vigente=$(jq -r '.vigente // false' <<<"$out" 2>/dev/null || echo "false")
     replay=$(jq -r '.replay_ignorado // false' <<<"$out" 2>/dev/null || echo "false")
     if [ "$replay" = "true" ] || [ "$vigente" != "true" ]; then
-      jq -cn --arg sinal replay_ignorado --argjson vigente false --argjson resultado "$out" \
+      vig_bool=false
+      [ "$vigente" = "true" ] && vig_bool=true
+      jq -cn --arg sinal replay_ignorado --argjson vigente "$vig_bool" --argjson resultado "$out" \
         '{sinal: $sinal, vigente: $vigente, resultado: $resultado}'
       exit 0
     fi

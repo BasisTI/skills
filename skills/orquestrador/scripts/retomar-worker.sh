@@ -168,6 +168,13 @@ if [ "$rel_rc" -eq 0 ]; then
         --arg agente "$AGENTE" --arg us "$US" --arg erro_central "$rel_sol_out" --argjson relatorio "$rel_out" --argjson bloqueia_apenas_us true
       exit 14
     fi
+    rel_sol_acao=$(jq -r '.acao // ""' <<<"$rel_sol_out" 2>/dev/null || true)
+    if [ "$rel_sol_acao" = "entrega_incompativel" ]; then
+      rel_sol_imp=$(jq -r '.impedimento // "entrega_incompativel_com_tentativa"' <<<"$rel_sol_out" 2>/dev/null || echo "entrega_incompativel_com_tentativa")
+      emitir entrega_valida entrega_incompativel "relatório local incompatível com a entrega esperada pela Central ($rel_sol_imp); revisão não liberada" \
+        --arg agente "$AGENTE" --arg us "$US" --arg impedimento "$rel_sol_imp" --argjson relatorio "$rel_out" --argjson central "$rel_sol_out" --argjson bloqueia_apenas_us true
+      exit 14
+    fi
   fi
   emitir entrega_valida liberar_revisao "relatório válido para rodada $RODADA" \
     --arg agente "$AGENTE" --arg us "$US" --argjson relatorio "$rel_out"
@@ -175,11 +182,13 @@ if [ "$rel_rc" -eq 0 ]; then
 fi
 rel_motivo=$(jq -r '.motivo // "invalido"' <<<"${rel_out:-{}}" 2>/dev/null || echo "invalido")
 
-# 2. Estado e pane real do agente no Herdr (S2: valida identidade do pane observado!)
+# 2. Estado, pane e sessão reais do agente no Herdr (S2: valida identidade do pane e da sessão!)
 cod=0
 est_json=$("$WORKERS" estado "$AGENTE" 2>/dev/null) || cod=$?
 st=""
 pane_obs=$(jq -r '.pane // ""' <<<"${est_json:-{}}" 2>/dev/null || true)
+sessao_obs=$(jq -r '.sessao // ""' <<<"${est_json:-{}}" 2>/dev/null || true)
+sessao_alvo="$sessao_obs"
 case "$cod" in
   0) st=working ;;
   10) st=idle ;;
@@ -251,6 +260,7 @@ sol_args=(us retomada solicitar "$US" --chave "$CHAVE" --rodada "$RODADA" --modo
 [ -n "$RESERVA" ] && sol_args+=(--reserva "$RESERVA")
 [ -n "$GERACAO" ] && sol_args+=(--geracao "$GERACAO")
 [ -n "$pane_envio" ] && sol_args+=(--pane "$pane_envio")
+[ -n "$sessao_alvo" ] && sol_args+=(--sessao "$sessao_alvo")
 [ -n "$PR_URL" ] && sol_args+=(--pr "$PR_URL")
 [ -n "$SHA" ] && sol_args+=(--sha "$SHA")
 [ -n "$FIM_TESTES" ] && sol_args+=(--fim-testes "$FIM_TESTES")
@@ -290,9 +300,9 @@ case "$acao" in
     emitir ocioso_sem_relatorio "$acao" "retomada já registrada/em andamento ou pendente de reconciliação; nenhuma duplicata enviada" \
       --arg agente "$AGENTE" --arg us "$US" --argjson central "$sol_out"
     exit 13 ;;
-  impedimento)
+  impedimento|entrega_incompativel)
     imp=$(jq -r '.impedimento // "impedimento"' <<<"$sol_out")
-    emitir ocioso_sem_relatorio impedimento "retomada impedida ($imp); demais US seguem em execução" \
+    emitir ocioso_sem_relatorio "$acao" "retomada impedida ($imp); demais US seguem em execução" \
       --arg agente "$AGENTE" --arg us "$US" --arg impedimento "$imp" --argjson bloqueia_apenas_us true --argjson central "$sol_out"
     exit 14 ;;
 esac
@@ -327,14 +337,21 @@ if [ "$tem_pend2" -gt 0 ]; then
   exit 12
 fi
 
-# Revalida pane alvo (mesmo quando --pane não foi passado!), estado e ausência de filhos imediatamente antes de transmitir
+# Revalida pane alvo, sessão alvo (S2 R7!), estado e ausência de filhos imediatamente antes de transmitir
 cod2=0
 est_json2=$("$WORKERS" estado "$AGENTE" 2>/dev/null) || cod2=$?
 pane_obs2=$(jq -r '.pane // ""' <<<"${est_json2:-{}}" 2>/dev/null || true)
+sessao_obs2=$(jq -r '.sessao // ""' <<<"${est_json2:-{}}" 2>/dev/null || true)
 if [ -n "$pane_alvo" ] && [ "$pane_obs2" != "$pane_alvo" ]; then
   orq us retomada atualizar "$US" --chave "$CHAVE" --status impedida --impedimento "pane_mudou_no_envio" --output json >/dev/null 2>&1 || true
   emitir ocioso_sem_relatorio impedimento "pane mudou antes do envio (${pane_obs2:-vazio} != $pane_alvo); prompt não enviado" \
     --arg agente "$AGENTE" --arg us "$US" --arg pane_esperado "$pane_alvo" --arg pane_observado "$pane_obs2" --arg impedimento "pane_mudou_no_envio" --argjson bloqueia_apenas_us true
+  exit 14
+fi
+if [ -n "$sessao_alvo" ] && [ "$sessao_obs2" != "$sessao_alvo" ]; then
+  orq us retomada atualizar "$US" --chave "$CHAVE" --status impedida --impedimento "sessao_mudou_no_envio" --output json >/dev/null 2>&1 || true
+  emitir ocioso_sem_relatorio impedimento "sessão mudou antes do envio (${sessao_obs2:-vazio} != $sessao_alvo); prompt não enviado" \
+    --arg agente "$AGENTE" --arg us "$US" --arg sessao_esperada "$sessao_alvo" --arg sessao_observada "$sessao_obs2" --arg impedimento "sessao_mudou_no_envio" --argjson bloqueia_apenas_us true
   exit 14
 fi
 if [ "$cod2" -eq 0 ]; then
@@ -386,6 +403,7 @@ pre_args=(us retomada solicitar "$US" --chave "$CHAVE" --rodada "$RODADA" --conf
 [ -n "$RESERVA" ] && pre_args+=(--reserva "$RESERVA")
 [ -n "$GERACAO" ] && pre_args+=(--geracao "$GERACAO")
 [ -n "$pane_obs2" ] && pre_args+=(--pane "$pane_obs2")
+[ -n "$sessao_obs2" ] && pre_args+=(--sessao "$sessao_obs2")
 [ -n "$PR_URL" ] && pre_args+=(--pr "$PR_URL")
 [ -n "$SHA" ] && pre_args+=(--sha "$SHA")
 
@@ -424,7 +442,13 @@ if rel_out_final=$(validar_rel 2>/dev/null); then
   ver_relf=$(jq -r '.versao_encontrada // ""' <<<"$rel_out_final" 2>/dev/null || true)
   upd_ent_args=(us retomada atualizar "$US" --chave "$CHAVE" --status evitada_relatorio --entrega-antes-envio "${upd_tok_args[@]}" --output json)
   [[ "$ver_relf" =~ ^[0-9]+$ ]] && [ "$ver_relf" -ge 1 ] && upd_ent_args+=(--versao-entrega "$ver_relf")
-  orq "${upd_ent_args[@]}" >/dev/null 2>&1 || true
+  upd_ent_rc=0
+  upd_ent_out=$(orq "${upd_ent_args[@]}" 2>&1) || upd_ent_rc=$?
+  if [ "$upd_ent_rc" -ne 0 ]; then
+    emitir entrega_valida erro_central "relatório apareceu na fronteira do envio mas a Central rejeitou a atualização da entrega (código $upd_ent_rc); prompt não enviado" \
+      --arg agente "$AGENTE" --arg us "$US" --arg erro_central "$upd_ent_out" --argjson relatorio "$rel_out_final" --argjson bloqueia_apenas_us true
+    exit 14
+  fi
   emitir entrega_valida evitada_por_relatorio "relatório válido apareceu na fronteira do envio; prompt não enviado" \
     --arg agente "$AGENTE" --arg us "$US" --argjson relatorio "$rel_out_final"
   exit 0
@@ -442,10 +466,17 @@ fi
 cod3=0
 est_json3=$("$WORKERS" estado "$AGENTE" 2>/dev/null) || cod3=$?
 pane_obs3=$(jq -r '.pane // ""' <<<"${est_json3:-{}}" 2>/dev/null || true)
+sessao_obs3=$(jq -r '.sessao // ""' <<<"${est_json3:-{}}" 2>/dev/null || true)
 if [ -z "$pane_alvo" ] || [ "$pane_obs3" != "$pane_alvo" ]; then
   orq us retomada atualizar "$US" --chave "$CHAVE" --status impedida --recusa-pre-envio --impedimento "pane_mudou_no_envio" "${upd_tok_args[@]}" --output json >/dev/null 2>&1 || true
   emitir ocioso_sem_relatorio impedimento "pane mudou ou ficou indeterminado na fronteira do envio (${pane_obs3:-vazio} != ${pane_alvo:-vazio}); prompt não enviado" \
     --arg agente "$AGENTE" --arg us "$US" --arg pane_esperado "$pane_alvo" --arg pane_observado "$pane_obs3" --arg impedimento "pane_mudou_no_envio" --argjson bloqueia_apenas_us true
+  exit 14
+fi
+if [ -n "$sessao_alvo" ] && [ "$sessao_obs3" != "$sessao_alvo" ]; then
+  orq us retomada atualizar "$US" --chave "$CHAVE" --status impedida --recusa-pre-envio --impedimento "sessao_mudou_no_envio" "${upd_tok_args[@]}" --output json >/dev/null 2>&1 || true
+  emitir ocioso_sem_relatorio impedimento "sessão mudou na fronteira do envio (${sessao_obs3:-vazio} != $sessao_alvo); prompt não enviado" \
+    --arg agente "$AGENTE" --arg us "$US" --arg sessao_esperada "$sessao_alvo" --arg sessao_observada "$sessao_obs3" --arg impedimento "sessao_mudou_no_envio" --argjson bloqueia_apenas_us true
   exit 14
 fi
 if [ "$cod3" -ne 10 ] && [ "$cod3" -ne 12 ]; then

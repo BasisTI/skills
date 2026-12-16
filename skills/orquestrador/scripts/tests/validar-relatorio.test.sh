@@ -207,6 +207,68 @@ Resultado: OK
 EOF
 check "S1 R6: relatório textual de skills#76 não libera BasisTI/orq/pull/76" 1 pr_divergente --arquivo "$TMP/texto_outra_pr.md" --rodada 1 --sha f85b180 --pr https://github.com/BasisTI/orq/pull/76
 
+# 20. S1 R7 (relreal): tabela de operações com "32 hex" NÃO contamina versao_encontrada com 32!
+cat >"$TMP/prose_32hex.md" <<'EOF'
+# Relatório R6
+
+| Repositório | PR | SHA Head |
+| --- | --- | --- |
+| BasisTI/orq | https://github.com/BasisTI/orq/pull/78 | `40ca1dc529a9754dfcd083615e26c8164c2c1793` |
+
+## Contrato de operações
+| Operação | Identidade obrigatória |
+| --- | --- |
+| `AtualizarRetomada` | `token_envio` (32 hex), `versao_entrega` |
+
+Evidências: todos os testes passaram.
+EOF
+out_32=$(python3 "$SCRIPT" --arquivo "$TMP/prose_32hex.md" --rodada 6 --pr https://github.com/BasisTI/orq/pull/78 --sha 40ca1dc529a9754dfcd083615e26c8164c2c1793)
+if [ "$(jq -r '.valido' <<<"$out_32")" = "true" ] && [ "$(jq -r '.versao_encontrada // "ausente"' <<<"$out_32")" = "ausente" ]; then
+  echo "ok   S1 R7: tabela de operações com '32 hex' não contamina versao_encontrada"
+else
+  echo "FAIL S1 R7 (prose_32hex): $out_32"
+  falhas=$((falhas + 1))
+fi
+
+# 21. S1 R7 (multiplas): duas linhas para a mesma PR pareiam (SHA, Versão) por linha!
+cat >"$TMP/multiplas.md" <<'EOF'
+# Entrega R1
+| PR | SHA Head | Versão |
+| --- | --- | --- |
+| https://github.com/BasisTI/orq/pull/78 | aaaaaaa1111111 | 1 |
+| https://github.com/BasisTI/orq/pull/78 | bbbbbbb2222222 | 2 |
+Resultado: OK
+EOF
+out_m2=$(python3 "$SCRIPT" --arquivo "$TMP/multiplas.md" --rodada 1 --pr https://github.com/BasisTI/orq/pull/78 --sha bbbbbbb2222222)
+if [ "$(jq -r '.valido' <<<"$out_m2")" = "true" ] && [ "$(jq -r '.versao_encontrada // 0' <<<"$out_m2")" = "2" ]; then
+  echo "ok   S1 R7: múltiplas linhas da mesma PR pareiam SHA bbbbbbb2222222 -> versao 2"
+else
+  echo "FAIL S1 R7 (multiplas): $out_m2"
+  falhas=$((falhas + 1))
+fi
+
+# 22. S1 R7 (campos): múltiplos blocos textuais PR:/SHA: não misturam SHA de skills em orq!
+cat >"$TMP/campos.md" <<'EOF'
+# Entrega R1
+PR: https://github.com/BasisTI/orq/pull/78
+SHA: aaaaaaa1111111
+PR: https://github.com/BasisTI/skills/pull/101
+SHA: bbbbbbb2222222
+Resultado: OK
+EOF
+check "S1 R7: blocos textuais PR:/SHA: não atribuem SHA de skills a orq" 1 sha_divergente --arquivo "$TMP/campos.md" --rodada 1 --sha bbbbbbb2222222 --pr https://github.com/BasisTI/orq/pull/78
+check "S1 R7: blocos textuais PR:/SHA: aceitam SHA do próprio bloco orq" 0 ok --arquivo "$TMP/campos.md" --rodada 1 --sha aaaaaaa1111111 --pr https://github.com/BasisTI/orq/pull/78
+
+# 23. S1 R7 (forja): host diferente (GitLab vs GitHub) não casa!
+cat >"$TMP/forja.md" <<'EOF'
+# Entrega R1
+| PR | SHA Head | Versão |
+| --- | --- | --- |
+| https://gitlab.exemplo/BasisTI/orq/-/merge_requests/78 | aaaaaaa1111111 | 1 |
+Resultado: OK
+EOF
+check "S1 R7: MR GitLab não libera PR GitHub de mesma org/repo/num" 1 sha_ausente --arquivo "$TMP/forja.md" --rodada 1 --sha aaaaaaa1111111 --pr https://github.com/BasisTI/orq/pull/78
+
 if [ "$falhas" -gt 0 ]; then
   echo "FALHOU: $falhas caso(s)"
   exit 1

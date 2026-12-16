@@ -26,11 +26,12 @@ case "$cmd:$sub" in
     ag="$1"
     st=$(cat "$TEST_STATE/status_$ag" 2>/dev/null || echo "done")
     pn=$(cat "$TEST_STATE/pane_$ag" 2>/dev/null || echo "w1:p31")
+    sid=$(cat "$TEST_STATE/sessao_$ag" 2>/dev/null || echo "sess-A")
     if [ "$st" = "sumiu" ]; then
       echo '{"error":{"code":"agent_not_found","message":"not found"}}'
       exit 1
     fi
-    printf '{"result":{"agent":{"name":"%s","agent_status":"%s","pane_id":"%s"}}}\n' "$ag" "$st" "$pn"
+    printf '{"result":{"agent":{"name":"%s","agent_status":"%s","pane_id":"%s","session_id":"%s"}}}\n' "$ag" "$st" "$pn" "$sid"
     exit 0 ;;
   pane:process-info)
     if [ -f "$TEST_STATE/procinfo_falha" ]; then
@@ -103,6 +104,10 @@ R
       echo "central_indisponivel" >&2
       exit 1
     fi
+    if [ -f "$TEST_STATE/entrega_incompativel_central" ]; then
+      echo '{"autorizada":false,"acao":"entrega_incompativel","impedimento":"entrega_incompativel_com_tentativa","bloqueia_apenas_us":true}'
+      exit 0
+    fi
     echo '{"autorizada":false,"acao":"relatorio_ja_disponivel","bloqueia_apenas_us":true}'
     exit 0
   fi
@@ -113,6 +118,9 @@ R
     fi
     if [ -f "$TEST_STATE/mover_pane_apos_pre" ]; then
       echo "w1:p99" >"$TEST_STATE/pane_exec1"
+    fi
+    if [ -f "$TEST_STATE/trocar_sessao_apos_pre" ]; then
+      echo "sess-B" >"$TEST_STATE/sessao_exec1"
     fi
     if [ -f "$TEST_STATE/relatorio_no_pre_envio" ]; then
       rel_dest=$(cat "$TEST_STATE/relatorio_no_pre_envio")
@@ -476,6 +484,39 @@ else
   echo "FAIL S2 R6: esperava w1:p31 no prompts.log, veio $(cat "$STATE/prompts.log" 2>/dev/null)"
   falhas=$((falhas + 1))
 fi
+
+# 26. S2 R7 (sessao): session_id muda (sess-A -> sess-B) no mesmo pane após pré-envio -> aborta (0 prompts, saída 14)!
+rm -f "$REL" "$STATE/prompts.log" "$STATE/sessao_exec1"
+touch "$STATE/trocar_sessao_apos_pre"
+assert_case "S2 R7: troca de sessão no mesmo pane aborta antes do envio (saída 14)" 14 ocioso_sem_relatorio impedimento \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --reserva 1 --geracao 1 --chave k-sess
+if [ -f "$STATE/prompts.log" ]; then
+  echo "FAIL S2 R7: não deveria enviar prompt após troca de sessão"
+  falhas=$((falhas + 1))
+else
+  echo "ok   S2 R7: zero prompts enviados quando sessão mudou no mesmo pane"
+fi
+rm -f "$STATE/trocar_sessao_apos_pre" "$STATE/sessao_exec1"
+
+# 27. S1/O10 R7 (velha): Central recusa relatório por entrega_incompativel -> saída 14 (não libera revisão)!
+cat >"$REL" <<'EOF'
+# Relatório R6
+Rodada: 6
+SHA: 0bc4805
+Evidências: ok
+EOF
+touch "$STATE/entrega_incompativel_central"
+assert_case "S1/O10 R7: entrega_incompativel na Central impede liberação (saída 14)" 14 entrega_valida entrega_incompativel \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --chave k-velha
+rm -f "$STATE/entrega_incompativel_central" "$REL"
+
+# 28. S1/O10 R7 (falhaent): falha ao gravar entrega tardia na fronteira devolve erro_central (saída 14, nunca exit 0)!
+rm -f "$REL" "$STATE/prompts.log"
+echo "$REL" >"$STATE/relatorio_no_pre_envio"
+touch "$STATE/falha_atualizar"
+assert_case "S1/O10 R7: falha ao gravar entrega tardia na fronteira devolve erro_central (saída 14)" 14 entrega_valida erro_central \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-falhaent
+rm -f "$STATE/relatorio_no_pre_envio" "$STATE/falha_atualizar" "$REL"
 
 if [ "$falhas" -gt 0 ]; then
   echo "FALHOU: $falhas caso(s)"

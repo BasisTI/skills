@@ -18,6 +18,10 @@ export TEST_STATE="$STATE"
 cat >"$FAKEBIN/orq" <<'EOF'
 #!/bin/bash
 if [ "$1" = "us" ] && [ "$2" = "pr-aprovar" ]; then
+  if [ -f "$TEST_STATE/replay_ignorado_vigente" ]; then
+    echo '{"pr_url":"https://github.com/BasisTI/skills/pull/100","sha":"aaaaaaa1111111","rodada":2,"versao":1,"vigente":true,"replay_ignorado":true}'
+    exit 0
+  fi
   if [ -f "$TEST_STATE/replay_ignorado" ]; then
     echo '{"pr_url":"https://github.com/BasisTI/skills/pull/100","sha":"aaaaaaa1111111","rodada":1,"versao":1,"vigente":false,"replay_ignorado":true}'
     exit 0
@@ -151,6 +155,17 @@ if [ "$(jq -r '.sinal' <<<"$out_rep")" = "replay_ignorado" ] && [ "$(jq -r '.vig
   echo "ok   S7 R6: replay ignorado devolve sinal replay_ignorado e vigente=false"
 else
   echo "FAIL S7 R6: esperava sinal=replay_ignorado vigente=false, veio $out_rep"
+  falhas=$((falhas + 1))
+fi
+
+# S7 R7: replay ignorado quando aprovação continua vigente (igualsha) devolve vigente=true (coerente com resultado.vigente)!
+touch "$STATE/replay_ignorado_vigente"
+out_rep_vig=$("$SCRIPT" --aprovar-pr --us orq/143 --rodada 1 --pr https://github.com/BasisTI/skills/pull/100 --sha aaaaaaa1111111)
+rm -f "$STATE/replay_ignorado_vigente"
+if [ "$(jq -r '.sinal' <<<"$out_rep_vig")" = "replay_ignorado" ] && [ "$(jq -r '.vigente' <<<"$out_rep_vig")" = "true" ]; then
+  echo "ok   S7 R7: replay ignorado com aprovação vigente devolve vigente=true coerente com resultado.vigente"
+else
+  echo "FAIL S7 R7: esperava sinal=replay_ignorado vigente=true, veio $out_rep_vig"
   falhas=$((falhas + 1))
 fi
 
