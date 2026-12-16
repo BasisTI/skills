@@ -16,6 +16,13 @@
 #                  [--onda <id>]       vigia pendência respondida da onda
 #                  [--ignorar <chave>] (repetível) com --onda: não dispara por essa chave
 #                  [--mr <url>]        vigia de merge (GitHub: gh; demais: glab)
+#                  [--sha <sha>]       exige SHA válido no relatório (via validar-relatorio.py)
+#                  [--rodada <n>]      exige rodada válida no relatório (via validar-relatorio.py)
+#                  [--inicio-epoch ts] rejeita relatório mais antigo que esse epoch
+#                  [--sair-pos-background] sai com código 11 (`pos-background`) assim que o
+#                                      processo em background cessa sem relatório válido
+#                  [--pos-background-s N] tolerância após cessar background antes de sair (padrão 0)
+#                  [--pendencia-aberta-us <ref>] não dispara `parado` enquanto a US tiver pendência aberta na onda
 #
 # Relatório: conta o arquivo regular não vazio. O worker deve gravá-lo por
 # `.<nome>.tmp` + `mv` (atômico); um relatório escrito aos poucos sairia no
@@ -69,6 +76,8 @@
 #                         seguidas; o detalhe diz qual e o último erro
 #  10  parado-background idle/done sem relatório por --background-s seguidos com
 #                        shell/Monitor em background ainda rodando (detalhe: pids)
+#  11  pos-background    processo em background cessou sem relatório válido (--sair-pos-background;
+#                        detalhe traz `fim_testes_em=<UTC>` para revalidação e retomada)
 # Cada chamada externa roda sob `timeout` (20 s, nunca além do tempo que resta
 # do limite); travar conta como falha. Ordem de conferência a cada volta:
 # relatório, pendência, MR, estado dos agentes, limite.
@@ -77,6 +86,7 @@ set -euo pipefail
 
 AQUI=$(cd "${BASH_SOURCE[0]%/*}" && pwd)
 WORKERS="$AQUI/herdr-workers.sh"
+VALIDAR_REL="$AQUI/validar-relatorio.py"
 
 PARADO_S=600
 BACKGROUND_S=3600
@@ -86,6 +96,12 @@ CHAMADA_S=20
 FALHAS_MAX=5
 ONDA=""
 MR=""
+SHA=""
+RODADA=0
+INICIO_EPOCH=0
+SAIR_POS_BG=0
+POS_BG_S=0
+PEND_ABERTA_US=""
 AGENTES=()
 RELATORIOS=()
 IGNORAR=()
@@ -112,6 +128,12 @@ while [ $# -gt 0 ]; do
     --onda) numero "$1" "${2:-}" 999999999; ONDA=$NUM; shift 2 ;;
     --ignorar) [ -n "${2:-}" ] || uso "--ignorar pede a chave"; IGNORAR+=("$2"); shift 2 ;;
     --mr) [ -n "${2:-}" ] || uso "--mr pede a URL"; MR=$2; shift 2 ;;
+    --sha) [ -n "${2:-}" ] || uso "--sha pede o hash"; SHA=$2; shift 2 ;;
+    --rodada) numero "$1" "${2:-}" 999999; RODADA=$NUM; shift 2 ;;
+    --inicio-epoch) numero "$1" "${2:-}" 9999999999; INICIO_EPOCH=$NUM; shift 2 ;;
+    --sair-pos-background) SAIR_POS_BG=1; shift ;;
+    --pos-background-s) numero "$1" "${2:-}" 7200; POS_BG_S=$NUM; shift 2 ;;
+    --pendencia-aberta-us) [ -n "${2:-}" ] || uso "--pendencia-aberta-us pede a ref da US"; PEND_ABERTA_US=$2; shift 2 ;;
     -h|--help)
       awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"
       exit 0 ;;
@@ -131,6 +153,7 @@ if [ "${#IGNORAR[@]}" -gt 0 ] && [ -z "$ONDA" ]; then uso "--ignorar só vale co
 
 precisa=(herdr jq timeout)
 if [ -n "$ONDA" ]; then precisa+=(orq); fi
+if [ -n "$SHA" ] || [ "$RODADA" -gt 0 ] || [ "$INICIO_EPOCH" -gt 0 ]; then precisa+=(python3); fi
 if [ -n "$MR" ]; then
   case "$MR" in
     *github.com*) precisa+=(gh) ;;
@@ -167,8 +190,11 @@ fi
 n=${#AGENTES[@]}
 parado_desde=()
 com_filho=()  # 1 quando a contagem de parado em curso é a do background
+pos_bg_desde=()
+fim_testes_utc=()
 falhas=()
-for ((i = 0; i < n; i++)); do parado_desde+=(0); com_filho+=(0); falhas+=(0); done
+falhas_filhos=()  # S6: contador separado para falhas de process-info/filhos (não zerado por agent get saudável)
+for ((i = 0; i < n; i++)); do parado_desde+=(0); com_filho+=(0); pos_bg_desde+=(0); fim_testes_utc+=(""); falhas+=(0); falhas_filhos+=(0); done
 falhas_pend=0
 falhas_mr=0
 erro_pend=""
@@ -184,7 +210,20 @@ while :; do
 
   for ((i = 0; i < n; i++)); do
     if [ -f "${RELATORIOS[$i]}" ] && [ -s "${RELATORIOS[$i]}" ]; then
-      fim 0 relatorio "agente ${AGENTES[$i]} gravou ${RELATORIOS[$i]}"
+      if [ -n "$SHA" ] || [ "$RODADA" -gt 0 ] || [ "$INICIO_EPOCH" -gt 0 ]; then
+        v_args=(--arquivo "${RELATORIOS[$i]}")
+        [ -n "$SHA" ] && v_args+=(--sha "$SHA")
+        [ "$RODADA" -gt 0 ] && v_args+=(--rodada "$RODADA")
+        [ "$INICIO_EPOCH" -gt 0 ] && v_args+=(--inicio-epoch "$INICIO_EPOCH")
+        if v_out=$(python3 "$VALIDAR_REL" "${v_args[@]}" 2>/dev/null); then
+          fim 0 relatorio "agente ${AGENTES[$i]} gravou ${RELATORIOS[$i]}"
+        else
+          v_mot=$(jq -r '.motivo // "invalido"' <<<"${v_out:-{}}" 2>/dev/null || echo "invalido")
+          printf 'espera-onda: aviso=relatorio_invalido agente=%s arquivo=%s motivo=%s\n' "${AGENTES[$i]}" "${RELATORIOS[$i]}" "$v_mot"
+        fi
+      else
+        fim 0 relatorio "agente ${AGENTES[$i]} gravou ${RELATORIOS[$i]}"
+      fi
     fi
   done
 
@@ -254,17 +293,59 @@ while :; do
     if [ "$st" = working ]; then
       parado_desde[i]=0
       com_filho[i]=0
+      pos_bg_desde[i]=0
+      fim_testes_utc[i]=""
+      falhas_filhos[i]=0
       continue
     fi
 
+    # Se há pendência humana aberta para a US vigiada, o agente está em espera_decisao (não parado).
+    if [ -n "$ONDA" ] && [ -n "$PEND_ABERTA_US" ]; then
+      if p_ab=$(chamar orq pend list --abertas --onda "$ONDA" --output json 2>/dev/null); then
+        qtd_ab=$(jq --arg us "$PEND_ABERTA_US" '[.[] | select((.us // "") == $us and (.estado // "") == "aberta")] | length' <<<"$p_ab" 2>/dev/null || echo 0)
+        if [ "$qtd_ab" -gt 0 ]; then
+          parado_desde[i]=0
+          com_filho[i]=0
+          pos_bg_desde[i]=0
+          continue
+        fi
+      fi
+    fi
+
     # idle/done/desconhecido: há shell ou Monitor em background no pane?
-    # (falha na leitura vale como "sem filho": o comportamento de antes)
+    # S2: falha na leitura de filhos (código != 0 e != 10) NÃO prova fim do background!
+    # Preserva o estado anterior de background e conta como falha de observação do Herdr.
     bg=0
     pids=""
     saida_filhos=$(chamar "$WORKERS" filhos "${AGENTES[$i]}" 2>/dev/null) && cod=0 || cod=$?
     if [ "$cod" -eq 10 ]; then
       bg=1
+      falhas_filhos[i]=0
       pids=$(jq -r '[.filhos[]? | "\(.nome)(\(.pid))"] | join(" ")' <<<"$saida_filhos" 2>/dev/null || true)
+    elif [ "$cod" -eq 0 ]; then
+      falhas_filhos[i]=0
+    else
+      # S2/S6: em --sair-pos-background ou quando já havia filho ativo, falha de leitura é incerteza
+      # e acumula em contador próprio (não zerado por agent get saudável!).
+      if [ "$SAIR_POS_BG" -eq 1 ] || [ "${com_filho[$i]}" -eq 1 ]; then
+        falhas_filhos[i]=$((falhas_filhos[i] + 1))
+        printf 'espera-onda: aviso=observacao_incerta agente=%s filhos_codigo=%s falhas=%s\n' "${AGENTES[$i]}" "$cod" "${falhas_filhos[$i]}"
+        if [ "${falhas_filhos[$i]}" -ge "$FALHAS_MAX" ]; then
+          fim 8 herdr-indisponivel "observação de filhos de ${AGENTES[$i]} falhou $FALHAS_MAX voltas seguidas (último código $cod)"
+        fi
+        continue
+      fi
+    fi
+
+    # Transição de background ativo -> cessou sem relatório válido:
+    if [ "$SAIR_POS_BG" -eq 1 ]; then
+      if [ "${com_filho[$i]}" -eq 1 ] && [ "$bg" -eq 0 ]; then
+        pos_bg_desde[i]=$agora
+        fim_testes_utc[i]=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+      fi
+      if [ "${pos_bg_desde[$i]}" -gt 0 ] && [ "$bg" -eq 0 ] && [ $((agora - pos_bg_desde[i])) -ge "$POS_BG_S" ]; then
+        fim 11 pos-background "agente ${AGENTES[$i]} $st após fim de background sem relatório válido fim_testes_em=${fim_testes_utc[$i]}"
+      fi
     fi
 
     if [ "${parado_desde[$i]}" -eq 0 ] || [ "${com_filho[$i]}" -ne "$bg" ]; then
