@@ -180,6 +180,7 @@ def extrair_shas_e_versao_entrega(
     prs_textuais: list[tuple[str, str, str, str]] = []
     pr_corrente: tuple[str, str, str, str] | None = None
     ver_corrente: int | None = None
+    versoes_bloco: list[int] = []
     ultimo_idx_bloco: int = -1
 
     cols_sha: list[int] | None = None
@@ -324,6 +325,7 @@ def extrair_shas_e_versao_entrega(
                 prs_textuais.append(cand_txt)
                 pr_corrente = cand_txt
                 ver_corrente = None
+                versoes_bloco = []
                 ultimo_idx_bloco = -1
         m_ver_any = VERSAO_FIELD_ANY_RE.match(ln)
         if m_ver_any:
@@ -333,10 +335,15 @@ def extrair_shas_e_versao_entrega(
                 if v_int >= 1:
                     ver_corrente = v_int
                     if pr_bloco_casa_alvo(pr_corrente):
+                        versoes_bloco.append(v_int)
                         versoes_fallback.append(v_int)
-                        if ultimo_idx_bloco >= 0 and encontrados_pares[ultimo_idx_bloco][1] is None:
-                            s_ant, _ = encontrados_pares[ultimo_idx_bloco]
-                            encontrados_pares[ultimo_idx_bloco] = (s_ant, v_int)
+                        if ultimo_idx_bloco >= 0:
+                            s_ant, v_ant = encontrados_pares[ultimo_idx_bloco]
+                            if v_ant is None:
+                                encontrados_pares[ultimo_idx_bloco] = (s_ant, v_int)
+                            elif v_ant != v_int:
+                                # S1 R9: registra o conflito no bloco textual (independente da ordem 1/3 ou 3/1)!
+                                encontrados_pares.append((s_ant, v_int))
                 elif pr_bloco_casa_alvo(pr_corrente):
                     versao_invalida = True
             elif pr_bloco_casa_alvo(pr_corrente):
@@ -345,7 +352,12 @@ def extrair_shas_e_versao_entrega(
         if m_field:
             if pr_bloco_casa_alvo(pr_corrente):
                 for m in SHA_HEX_RE.finditer(m_field.group(1)):
-                    encontrados_pares.append((m.group(1).lower(), ver_corrente))
+                    sha_val = m.group(1).lower()
+                    if len(set(versoes_bloco)) > 1:
+                        for vb in sorted(set(versoes_bloco)):
+                            encontrados_pares.append((sha_val, vb))
+                    else:
+                        encontrados_pares.append((sha_val, ver_corrente))
                     ultimo_idx_bloco = len(encontrados_pares) - 1
 
     if cols_sha is not None:

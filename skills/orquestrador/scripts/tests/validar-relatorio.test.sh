@@ -299,6 +299,26 @@ Resultado: OK
 EOF
 check "S1 R8: versão explícita inválida v0 é rejeitada como versao_invalida" 1 versao_invalida --arquivo "$TMP/v0.md" --rodada 1 --sha f85b180 --pr https://github.com/BasisTI/orq/pull/76
 
+# 26. S1 R9: bloco textual único com dois campos Versão conflitantes (1/3 e 3/1) rejeitado como versao_ambigua!
+cat >"$TMP/texto_amb_13.md" <<'EOF'
+# Entrega R1
+PR: https://github.com/BasisTI/orq/pull/76
+SHA: f85b180
+Versão: 1
+Versão: 3
+Resultado: OK
+EOF
+cat >"$TMP/texto_amb_31.md" <<'EOF'
+# Entrega R1
+PR: https://github.com/BasisTI/orq/pull/76
+SHA: f85b180
+Versão: 3
+Versão: 1
+Resultado: OK
+EOF
+check "S1 R9: bloco textual com Versão 1 e 3 é rejeitado como versao_ambigua (ordem 1/3)" 1 versao_ambigua --arquivo "$TMP/texto_amb_13.md" --rodada 1 --sha f85b180 --pr https://github.com/BasisTI/orq/pull/76
+check "S1 R9: bloco textual com Versão 3 e 1 é rejeitado como versao_ambigua (ordem 3/1)" 1 versao_ambigua --arquivo "$TMP/texto_amb_31.md" --rodada 1 --sha f85b180 --pr https://github.com/BasisTI/orq/pull/76
+
 if [ "$falhas" -gt 0 ]; then
   echo "FALHOU: $falhas caso(s)"
   exit 1

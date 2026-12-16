@@ -255,12 +255,15 @@ if [ "$tem_pend" -gt 0 ]; then
   exit 12
 fi
 
-# 4.5. P2 Opção 1 (S2 R8): garantia atômica de sessão no transporte ANTES de autorizar/transmitir!
+# 4.5. P2 Opção 1 (S2/S8/S9 R9): garantia atômica de sessão no transporte ANTES de autorizar/transmitir!
 # Preserva detecção, relatórios, pendências, reconciliação e outras US.
-# Se a sessão é ausente OU o transporte Herdr não suporta --session-id atomicamente,
-# NUNCA cria trava órfã, NUNCA gasta orçamento e NUNCA envia prompt automático:
-# consulta a Central em modo --dry-run para preservar bloqueios existentes e, se seria um envio,
-# solicita intervenção humana identificada uma única vez (saída 12)!
+# Se a sessão é ausente OU o transporte Herdr não suporta --session-id atomicamente:
+# - Com --reconciliar-anterior: usa --somente-reconciliar (persiste reconciliação da tentativa anterior
+#   pelo titular, respeitando limite e decisão, SEM abrir nova tentativa nem gastar orçamento!).
+# - Sem --reconciliar-anterior: usa --dry-run (somente leitura).
+# - Quando a Central permitiria novo envio, exige --pendencias-dir, grava arquivo Markdown completo
+#   (com as 5 seções exigidas por `orq pend importar`), importa de fato na Central e só então emite
+#   `intervencao_humana_sessao` (saída 12) com `pendencia_chave` e `pendencia_arquivo`!
 if [ "$DRY_RUN" -eq 0 ]; then
   transporte_ok=0
   "$WORKERS" suporta-sessao >/dev/null 2>&1 && transporte_ok=1 || transporte_ok=0
@@ -268,7 +271,11 @@ if [ "$DRY_RUN" -eq 0 ]; then
     motivo_p2="transporte_sem_garantia_sessao"
     [ -z "$sessao_alvo" ] && motivo_p2="sessao_ausente"
     pane_envio_dry="${pane_obs:-$PANE}"
-    dry_args=(us retomada solicitar "$US" --chave "$CHAVE" --rodada "$RODADA" --modo "$MODO" --motivo "$MOTIVO" --status-pane "$st" --max-tentativas "$MAX_TENTATIVAS" --dry-run --output json)
+    if [ "$RECONCILIAR_ANT" -eq 1 ]; then
+      dry_args=(us retomada solicitar "$US" --chave "$CHAVE" --rodada "$RODADA" --modo "$MODO" --motivo "$MOTIVO" --status-pane "$st" --max-tentativas "$MAX_TENTATIVAS" --somente-reconciliar --reconciliar-anterior --output json)
+    else
+      dry_args=(us retomada solicitar "$US" --chave "$CHAVE" --rodada "$RODADA" --modo "$MODO" --motivo "$MOTIVO" --status-pane "$st" --max-tentativas "$MAX_TENTATIVAS" --dry-run --output json)
+    fi
     [ -n "$PAPEL" ] && dry_args+=(--papel "$PAPEL")
     [ -n "$RESERVA" ] && dry_args+=(--reserva "$RESERVA")
     [ -n "$GERACAO" ] && dry_args+=(--geracao "$GERACAO")
@@ -277,12 +284,11 @@ if [ "$DRY_RUN" -eq 0 ]; then
     [ -n "$PR_URL" ] && dry_args+=(--pr "$PR_URL")
     [ -n "$SHA" ] && dry_args+=(--sha "$SHA")
     [ -n "$FIM_TESTES" ] && dry_args+=(--fim-testes "$FIM_TESTES")
-    [ "$RECONCILIAR_ANT" -eq 1 ] && dry_args+=(--reconciliar-anterior)
     [ -n "$PROVA_NAO_ENVIO" ] && dry_args+=(--prova-nao-envio "$PROVA_NAO_ENVIO")
     [ -n "$DECISAO_HUMANA" ] && dry_args+=(--decisao-humana "$DECISAO_HUMANA")
     dry_out=""
     if ! dry_out=$(orq "${dry_args[@]}" 2>&1); then
-      emitir ocioso_sem_relatorio impedimento "falha ao validar retomada na Central" \
+      emitir ocioso_sem_relatorio impedimento "falha ao validar/reconciliar retomada na Central" \
         --arg agente "$AGENTE" --arg us "$US" --arg erro "$dry_out" --argjson bloqueia_apenas_us true
       exit 14
     fi
@@ -310,15 +316,25 @@ if [ "$DRY_RUN" -eq 0 ]; then
           --arg agente "$AGENTE" --arg us "$US" --arg impedimento "$imp" --argjson bloqueia_apenas_us true --argjson central "$dry_out"
         exit 14 ;;
     esac
-    # Central permitiria o envio, mas o transporte não garante a sessão atomicamente (P2 Opção 1):
-    # suspende o envio automático sem gravar tentativa, sem gastar orçamento e sem enviar prompt!
-    pend_arq=""
-    if [ -n "$PENDENCIAS_DIR" ]; then
-      mkdir -p "$PENDENCIAS_DIR"
-      slug_ch=$(printf '%s' "${US}-r${RODADA}-${CHAVE}" | tr '[:upper:]/:' '[:lower:]--' | tr -cd 'a-z0-9_-' | cut -c1-48)
-      pend_arq="$PENDENCIAS_DIR/intervencao-sessao-${slug_ch}.md"
-      if [ ! -f "$pend_arq" ]; then
-        cat >"$pend_arq" <<EOF
+    # S8 R9: Central permitiria novo envio, mas o transporte não garante a sessão atomicamente (P2 Opção 1).
+    # Exige --pendencias-dir, grava arquivo completo importável e executa `orq pend importar` de fato!
+    if [ -z "$PENDENCIAS_DIR" ]; then
+      emitir espera_decisao erro_intervencao "envio automático suspenso por P2 Opção 1 ($motivo_p2), porém --pendencias-dir não foi informado para registrar intervenção humana na Central" \
+        --arg agente "$AGENTE" --arg us "$US" --arg chave "$CHAVE" --arg pane "$pane_alvo" --arg sessao "$sessao_alvo" \
+        --arg impedimento "pendencias_dir_obrigatorio" --argjson garantia_sessao_transporte false --argjson bloqueia_apenas_us true
+      exit 14
+    fi
+    if ! mkdir -p "$PENDENCIAS_DIR" 2>/dev/null; then
+      emitir espera_decisao erro_intervencao "falha ao criar diretório de pendências $PENDENCIAS_DIR para intervenção humana P2" \
+        --arg agente "$AGENTE" --arg us "$US" --arg chave "$CHAVE" --arg impedimento "falha_escrita_pendencia" --argjson bloqueia_apenas_us true
+      exit 14
+    fi
+    slug_ch=$(printf '%s' "${US}-r${RODADA}-${CHAVE}" | tr '[:upper:]_/: ' '[:lower:]-----' | tr -cd 'a-z0-9-' | sed -E 's/-+/-/g; s/^-+//; s/-+$//' | cut -c1-44)
+    slug_arq="intervencao-${slug_ch}"
+    pend_arq="$PENDENCIAS_DIR/${slug_arq}.md"
+    if [ ! -f "$pend_arq" ]; then
+      pend_tmp="$PENDENCIAS_DIR/.${slug_arq}.md.tmp.$$"
+      if ! cat >"$pend_tmp" <<EOF
 ---
 tipo: decisao
 titulo: Intervenção humana para retomada de ${US} (R${RODADA}, chave ${CHAVE})
@@ -333,19 +349,61 @@ opcoes:
     descricao: Manter a retomada suspensa sem enviar novo prompt.
 ---
 ## Contexto
-A US ${US} (rodada R${RODADA}, agente ${AGENTE}, pane ${pane_alvo:-desconhecido}, chave ${CHAVE}) ficou ociosa sem relatório válido, porém o envio automático foi suspenso conforme P2 Opção 1 (${motivo_p2}).
+A US ${US} (rodada R${RODADA}, agente ${AGENTE}, pane ${pane_alvo:-desconhecido}, sessão ${sessao_alvo:-ausente}, chave ${CHAVE}) ficou ociosa sem relatório válido, porém o envio automático foi suspenso conforme P2 Opção 1 (${motivo_p2}).
 
 ## Pergunta
 Como prosseguir com a retomada da chave ${CHAVE} no pane ${pane_alvo:-desconhecido}?
 
+## Recomendação
+Opção 1. Validar manualmente a continuidade da sessão no pane ${pane_alvo:-desconhecido} antes de enviar novo prompt, preservando P1 Opção 1A e P2 Opção 1.
+
 ## O que fica bloqueado
 Apenas o envio automático da chave ${CHAVE} na US ${US}. Detecção, relatórios, reconciliação e demais US seguem normalmente.
+
+## Evidências
+- US: ${US}, rodada: R${RODADA}, chave: ${CHAVE}
+- Agente: ${AGENTE}, pane: ${pane_alvo:-desconhecido}, sessão observada: ${sessao_alvo:-ausente}
+- Motivo da suspensão P2: ${motivo_p2}
+- Relatório esperado: ${RELATORIO} (SHA: ${SHA:-não informado})
 EOF
+      then
+        rm -f "$pend_tmp" 2>/dev/null || true
+        emitir espera_decisao erro_intervencao "falha ao gravar arquivo de intervenção humana em $pend_arq" \
+          --arg agente "$AGENTE" --arg us "$US" --arg chave "$CHAVE" --arg impedimento "falha_escrita_pendencia" --argjson bloqueia_apenas_us true
+        exit 14
+      fi
+      if ! mv "$pend_tmp" "$pend_arq" 2>/dev/null; then
+        rm -f "$pend_tmp" 2>/dev/null || true
+        emitir espera_decisao erro_intervencao "falha ao finalizar gravação de $pend_arq" \
+          --arg agente "$AGENTE" --arg us "$US" --arg chave "$CHAVE" --arg impedimento "falha_escrita_pendencia" --argjson bloqueia_apenas_us true
+        exit 14
       fi
     fi
-    emitir espera_decisao intervencao_humana_sessao "envio automático suspenso por P2 Opção 1 ($motivo_p2); intervenção humana solicitada sem gastar orçamento nem enviar prompt" \
+    imp_rc=0
+    imp_out=$(orq pend importar "$pend_arq" --output json 2>&1) || imp_rc=$?
+    pend_chave=""
+    if [ "$imp_rc" -eq 0 ]; then
+      pend_chave=$(jq -r '.chave // .pendencia.chave // .id // ""' <<<"$imp_out" 2>/dev/null || true)
+    else
+      # Idempotência: se já foi importada anteriormente, localiza a pendência existente pelo slug!
+      lst_ab=$(orq pend list --abertas --output json 2>/dev/null || echo '[]')
+      pend_chave=$(jq -r --arg sl "$slug_arq" '[.[] | select((.slug // "") == $sl)][0].chave // ""' <<<"$lst_ab" 2>/dev/null || true)
+      if [ -z "$pend_chave" ]; then
+        emitir espera_decisao erro_intervencao "falha ao importar intervenção humana na Central (código $imp_rc); nenhum envio automático realizado" \
+          --arg agente "$AGENTE" --arg us "$US" --arg chave "$CHAVE" --arg pendencia_arquivo "$pend_arq" \
+          --arg impedimento "falha_importar_pendencia" --arg erro_central "$imp_out" --argjson bloqueia_apenas_us true
+        exit 14
+      fi
+    fi
+    if [ -z "$pend_chave" ]; then
+      emitir espera_decisao erro_intervencao "importação de $pend_arq não retornou chave de pendência na Central" \
+        --arg agente "$AGENTE" --arg us "$US" --arg chave "$CHAVE" --arg pendencia_arquivo "$pend_arq" \
+        --arg impedimento "falha_importar_pendencia" --arg erro_central "$imp_out" --argjson bloqueia_apenas_us true
+      exit 14
+    fi
+    emitir espera_decisao intervencao_humana_sessao "envio automático suspenso por P2 Opção 1 ($motivo_p2); intervenção humana registrada na Central ($pend_chave) sem gastar orçamento nem enviar prompt" \
       --arg agente "$AGENTE" --arg us "$US" --arg chave "$CHAVE" --arg pane "$pane_alvo" --arg sessao "$sessao_alvo" \
-      --arg impedimento "$motivo_p2" --arg pendencia_arquivo "$pend_arq" \
+      --arg impedimento "$motivo_p2" --arg pendencia_arquivo "$pend_arq" --arg pendencia_chave "$pend_chave" \
       --argjson garantia_sessao_transporte false --argjson bloqueia_apenas_us true
     exit 12
   fi

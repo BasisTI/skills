@@ -96,6 +96,14 @@ chmod +x "$FAKEBIN/ps"
 cat >"$FAKEBIN/orq" <<'EOF'
 #!/bin/bash
 echo "$*" >>"$TEST_STATE/orq.log"
+if [ "$1" = "pend" ] && [ "$2" = "importar" ]; then
+  if [ -f "$TEST_STATE/falha_importar_pend" ]; then
+    echo '{"error":{"code":"pendencia_invalida","cause":"simulada"}}' >&2
+    exit 1
+  fi
+  echo '{"chave":"orq/143#P9","id":"TG-143#P9"}'
+  exit 0
+fi
 if [ "$1" = "pend" ] && [ "$2" = "list" ]; then
   if [ -f "$TEST_STATE/pend_aberta" ]; then
     echo '[{"chave":"orq/143#P1","us":"orq/143","estado":"aberta"}]'
@@ -534,25 +542,30 @@ assert_case "S1/O10 R7: falha ao gravar entrega tardia na fronteira devolve erro
   --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-falhaent
 rm -f "$STATE/relatorio_no_pre_envio" "$STATE/falha_atualizar" "$REL"
 
-# 29. S2 R8 (P2 Opção 1): Herdr instalado sem --session-id -> ZERO prompts, saída 12 (intervencao_humana_sessao), cria 1 pendência idempotente!
+# 29. S2/S8 R9 (P2 Opção 1): Herdr instalado sem --session-id -> ZERO prompts, saída 12 (intervencao_humana_sessao), cria 1 pendência completa e importa!
 rm -f "$REL" "$STATE/prompts.log"
 PDIR="$TMP/pend_p2"
 touch "$STATE/herdr_sem_garantia"
-assert_case "S2 R8 (P2): transporte sem --session-id suspende envio com intervencao_humana_sessao (saída 12)" 12 espera_decisao intervencao_humana_sessao \
+assert_case "S2/S8 R9 (P2): sem --pendencias-dir retorna erro_intervencao (saída 14)" 14 espera_decisao erro_intervencao \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-p2-semdir
+assert_case "S2/S8 R9 (P2): transporte sem --session-id suspende envio com intervencao_humana_sessao (saída 12)" 12 espera_decisao intervencao_humana_sessao \
   --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-p2 --pendencias-dir "$PDIR"
 if [ -f "$STATE/prompts.log" ] || [ "$(ls -1 "$PDIR" 2>/dev/null | wc -l)" -ne 1 ]; then
-  echo "FAIL S2 R8 (P2): esperava 0 prompts e 1 arquivo de pendência"
+  echo "FAIL S2/S8 R9 (P2): esperava 0 prompts e 1 arquivo de pendência"
   falhas=$((falhas + 1))
 else
-  echo "ok   S2 R8 (P2): zero prompts e 1 pendência de intervenção humana criada"
+  echo "ok   S2/S8 R9 (P2): zero prompts e 1 pendência completa de intervenção humana criada e importada"
 fi
-rm -f "$STATE/herdr_sem_garantia"
+touch "$STATE/falha_importar_pend"
+assert_case "S8 R9 (P2): falha ao importar pendência retorna erro_intervencao (saída 14)" 14 espera_decisao erro_intervencao \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-p2-impfail --pendencias-dir "$PDIR"
+rm -f "$STATE/falha_importar_pend" "$STATE/herdr_sem_garantia"
 
 # 30. S2 R8 (sessão ausente): agent_session ausente (apenas terminal_id) -> ZERO prompts, saída 12!
 rm -f "$REL" "$STATE/prompts.log"
 touch "$STATE/sessao_ausente"
 assert_case "S2 R8: sessão ausente (só terminal_id) suspende envio (saída 12)" 12 espera_decisao intervencao_humana_sessao \
-  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-sem-sessao
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-sem-sessao --pendencias-dir "$PDIR"
 if [ -f "$STATE/prompts.log" ]; then
   echo "FAIL S2 R8: não deveria enviar prompt com sessão ausente"
   falhas=$((falhas + 1))
