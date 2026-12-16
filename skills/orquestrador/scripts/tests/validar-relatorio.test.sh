@@ -176,6 +176,17 @@ Testes: todos passaram, nenhum teste pendente
 EOF
 check "S1 R4: 'Testes: todos passaram, nenhum teste pendente' é aceito" 0 ok --arquivo "$TMP/negacao_ok.md" --rodada 3 --sha 8ae06ff
 
+# 17. S1 R5 (prefixo): orq#760 na tabela NÃO casa --pr orq#76!
+cat >"$TMP/prefixo.md" <<'EOF'
+# Entrega R1
+| PR | SHA Head |
+| --- | --- |
+| orq#760 | f85b180 |
+Resultado: OK
+EOF
+check "S1 R5: orq#760 na tabela não libera --pr orq#76 (sem prefixo)" 1 sha_ausente --arquivo "$TMP/prefixo.md" --rodada 1 --sha f85b180 --pr https://github.com/BasisTI/orq/pull/76
+check "S1 R5: orq#760 na tabela libera --pr orq#760" 0 ok --arquivo "$TMP/prefixo.md" --rodada 1 --sha f85b180 --pr https://github.com/BasisTI/orq/pull/760
+
 if [ "$falhas" -gt 0 ]; then
   echo "FALHOU: $falhas caso(s)"
   exit 1

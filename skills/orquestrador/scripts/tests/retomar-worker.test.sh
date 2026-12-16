@@ -98,10 +98,21 @@ SHA: 0bc48059b5d9948237395c59d04a0d2dab65871c
 Evidências: concluído no instante
 R
   fi
+  if printf '%s\n' "$*" | grep -q -- "--relatorio-valido"; then
+    if [ -f "$TEST_STATE/falha_relatorio_central" ]; then
+      echo "central_indisponivel" >&2
+      exit 1
+    fi
+    echo '{"autorizada":false,"acao":"relatorio_ja_disponivel","bloqueia_apenas_us":true}'
+    exit 0
+  fi
   if printf '%s\n' "$*" | grep -q -- "--confirmar-pre-envio"; then
     if [ -f "$TEST_STATE/falha_pre_envio" ]; then
       echo "pre_indisponivel" >&2
       exit 1
+    fi
+    if [ -f "$TEST_STATE/mover_pane_apos_pre" ]; then
+      echo "w1:p99" >"$TEST_STATE/pane_exec1"
     fi
     if [ -f "$TEST_STATE/relatorio_no_pre_envio" ]; then
       rel_dest=$(cat "$TEST_STATE/relatorio_no_pre_envio")
@@ -138,6 +149,15 @@ RELEOF
     exit 0
   fi
   echo '{"autorizada":true,"acao":"retomar","bloqueia_apenas_us":true,"retomada":{"chave":"k1","tentativa":1,"max_tentativas":2,"status":"autorizada"}}'
+  exit 0
+fi
+if [ "$1" = "us" ] && [ "$2" = "retomada" ] && [ "$3" = "listar" ]; then
+  if [ -f "$TEST_STATE/status_central_enviada" ]; then
+    ch=$(cat "$TEST_STATE/status_central_enviada")
+    printf '[{"chave":"%s","status":"enviada"}]\n' "$ch"
+    exit 0
+  fi
+  echo '[]'
   exit 0
 fi
 if [ "$1" = "us" ] && [ "$2" = "retomada" ] && [ "$3" = "atualizar" ]; then
@@ -404,12 +424,50 @@ else
 fi
 rm -f "$STATE/relatorio_no_pre_envio" "$REL"
 
-# 21. S3 R4 (falhapos): prompt entregue mas falha ao gravar 'enviada' na Central -> saída 15 (não mente sucesso!)
+# 21. S3 R4 (falhapos): prompt entregue mas falha ao gravar 'enviada' na Central -> saída 15 (não mente sucesso e declara status_central='desconhecido'!)
 rm -f "$REL" "$STATE/prompts.log"
 touch "$STATE/falha_atualizar"
 assert_case "S3 R4: falha ao gravar status enviada após prompt devolve saída 15 (envio_incerto)" 15 ocioso_sem_relatorio envio_incerto \
   --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-falhapos
 rm -f "$STATE/falha_atualizar"
+
+# 22. S1 R5 (falharel): relatório válido localmente mas Central falha ao confirmar -> suspende revisão (saída 14)!
+cat >"$REL" <<'EOF'
+# Relatório R6
+Rodada: 6
+SHA: 0bc4805
+Evidências: ok
+EOF
+touch "$STATE/falha_relatorio_central"
+assert_case "S1 R5: falha ao confirmar entrega na Central suspende revisão (saída 14)" 14 entrega_valida erro_central \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --chave k-falharel
+rm -f "$STATE/falha_relatorio_central" "$REL"
+
+# 23. S2 R5 (mudou): pane muda de w1:p31 para w1:p99 durante --confirmar-pre-envio -> aborta antes de herdr prompt (zero prompts, saída 14)!
+rm -f "$REL" "$STATE/prompts.log" "$STATE/pane_exec1"
+touch "$STATE/mover_pane_apos_pre"
+assert_case "S2 R5: pane movido após --confirmar-pre-envio aborta antes do envio (saída 14)" 14 ocioso_sem_relatorio impedimento \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --reserva 1 --geracao 1 --chave k-mudou
+if [ -f "$STATE/prompts.log" ]; then
+  echo "FAIL S2 R5: não deveria enviar prompt após pane mudar depois do pré-envio"
+  falhas=$((falhas + 1))
+else
+  echo "ok   S2 R5: zero prompts enviados quando pane mudou após --confirmar-pre-envio"
+fi
+rm -f "$STATE/mover_pane_apos_pre" "$STATE/pane_exec1"
+
+# 24. S3 R5 (perda): resposta de atualizar perdida mas Central gravou 'enviada' -> consulta confirma status real 'enviada'!
+rm -f "$REL" "$STATE/prompts.log"
+touch "$STATE/falha_atualizar"
+echo "k-perda" >"$STATE/status_central_enviada"
+out_perda=$("$RETOMAR" --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-perda 2>&1) || true
+if [ "$(jq -r '.status_central // ""' <<<"$out_perda")" = "enviada" ] && [ "$(jq -r '.acao // ""' <<<"$out_perda")" = "retomado" ]; then
+  echo "ok   S3 R5: perda de resposta consulta Central e reporta status_central=enviada real"
+else
+  echo "FAIL S3 R5: esperava status_central=enviada e acao=retomado, veio $out_perda"
+  falhas=$((falhas + 1))
+fi
+rm -f "$STATE/falha_atualizar" "$STATE/status_central_enviada"
 
 if [ "$falhas" -gt 0 ]; then
   echo "FALHOU: $falhas caso(s)"

@@ -150,9 +150,7 @@ def extrair_shas_entrega(linhas: list[str], pr_alvo: str = "", repo_alvo: str = 
                 if r_ln or n_ln:
                     alguma_linha_identificada = True
                 if alvo_repo and alvo_num:
-                    if (r_ln == alvo_repo and n_ln == alvo_num) or (
-                        alvo_repo in id_lower and f"#{alvo_num}" in id_lower
-                    ):
+                    if r_ln == alvo_repo and n_ln == alvo_num:
                         casadas.extend(shas_ln)
                 elif alvo_repo:
                     # Casa repo exato na coluna de PR/Repositório (ex.: `BasisTI/orq`, `orq#78`, `orq`)
