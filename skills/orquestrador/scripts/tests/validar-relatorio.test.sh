@@ -337,6 +337,77 @@ EOF
 check "S1 R10: colunas equivalentes Versão=1 e Version=3 rejeitadas como versao_ambigua" 1 versao_ambigua --arquivo "$TMP/cols_13.md" --rodada 1 --sha f85b180 --pr https://github.com/BasisTI/orq/pull/76
 check "S1 R10: colunas equivalentes Versão=3 e Version=1 rejeitadas como versao_ambigua" 1 versao_ambigua --arquivo "$TMP/cols_31.md" --rodada 1 --sha f85b180 --pr https://github.com/BasisTI/orq/pull/76
 
+# 28. S1 R11: cabeçalhos conflitantes de PR (PR | Pull Request) e SHA (SHA Head | SHA Head) nas duas ordens
+cat >"$TMP/s1_r11_pr_1.md" <<'EOF'
+# Relatório R1
+Rodada: 1
+
+| PR | Pull Request | SHA Head | Versão |
+|---|---|---|---|
+| orq#76 | skills#76 | f85b180 | 3 |
+
+## Evidências
+- ok
+EOF
+check "S1 R11: PR=orq#76 e Pull Request=skills#76 rejeitado como pr_ambigua" 1 pr_ambigua \
+  --arquivo "$TMP/s1_r11_pr_1.md" --rodada 1 --pr https://github.com/BasisTI/orq/pull/76 --sha f85b180
+
+cat >"$TMP/s1_r11_pr_2.md" <<'EOF'
+# Relatório R1
+Rodada: 1
+
+| PR | Pull Request | SHA Head | Versão |
+|---|---|---|---|
+| skills#76 | orq#76 | f85b180 | 3 |
+
+## Evidências
+- ok
+EOF
+check "S1 R11: PR=skills#76 e Pull Request=orq#76 rejeitado como pr_ambigua" 1 pr_ambigua \
+  --arquivo "$TMP/s1_r11_pr_2.md" --rodada 1 --pr https://github.com/BasisTI/orq/pull/76 --sha f85b180
+
+cat >"$TMP/s1_r11_sha_1.md" <<'EOF'
+# Relatório R1
+Rodada: 1
+
+| PR | SHA Head | SHA Head | Versão |
+|---|---|---|---|
+| orq#76 | f85b180 | aabbccd | 3 |
+
+## Evidências
+- ok
+EOF
+check "S1 R11: duas colunas SHA Head conflitantes (f85b180 | aabbccd) rejeitado como sha_ambiguo" 1 sha_ambiguo \
+  --arquivo "$TMP/s1_r11_sha_1.md" --rodada 1 --pr https://github.com/BasisTI/orq/pull/76 --sha f85b180
+
+cat >"$TMP/s1_r11_sha_2.md" <<'EOF'
+# Relatório R1
+Rodada: 1
+
+| PR | SHA Head | SHA Head | Versão |
+|---|---|---|---|
+| orq#76 | aabbccd | f85b180 | 3 |
+
+## Evidências
+- ok
+EOF
+check "S1 R11: duas colunas SHA Head conflitantes (aabbccd | f85b180) rejeitado como sha_ambiguo" 1 sha_ambiguo \
+  --arquivo "$TMP/s1_r11_sha_2.md" --rodada 1 --pr https://github.com/BasisTI/orq/pull/76 --sha f85b180
+
+cat >"$TMP/s1_r11_ok.md" <<'EOF'
+# Relatório R1
+Rodada: 1
+
+| PR | Pull Request | SHA Head | Versão |
+|---|---|---|---|
+| https://github.com/BasisTI/orq/pull/76 | https://github.com/basisti/orq/pull/76 | f85b180 | 3 |
+
+## Evidências
+- ok
+EOF
+check "S1 R11: PR e Pull Request coincidentes com caixa distinta (BasisTI/basisti) aceito" 0 ok \
+  --arquivo "$TMP/s1_r11_ok.md" --rodada 1 --pr https://github.com/BasisTI/orq/pull/76 --sha f85b180
+
 if [ "$falhas" -gt 0 ]; then
   echo "FALHOU: $falhas caso(s)"
   exit 1

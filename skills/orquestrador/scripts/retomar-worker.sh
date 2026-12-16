@@ -39,6 +39,7 @@ SHA=""
 PR_URL=""
 INICIO_EPOCH=0
 ONDA=""
+DESPACHO=""
 RESERVA=""
 GERACAO=""
 PANE=""
@@ -80,6 +81,7 @@ while [ $# -gt 0 ]; do
     --pr) PR_URL="${2:-}"; shift 2 ;;
     --inicio-epoch) INICIO_EPOCH="${2:-0}"; shift 2 ;;
     --onda) ONDA="${2:-}"; shift 2 ;;
+    --despacho) DESPACHO="${2:-}"; shift 2 ;;
     --reserva) RESERVA="${2:-}"; shift 2 ;;
     --geracao) GERACAO="${2:-}"; shift 2 ;;
     --pane) PANE="${2:-}"; shift 2 ;;
@@ -277,6 +279,7 @@ if [ "$DRY_RUN" -eq 0 ]; then
       dry_args=(us retomada solicitar "$US" --chave "$CHAVE" --rodada "$RODADA" --modo "$MODO" --motivo "$MOTIVO" --status-pane "$st" --max-tentativas "$MAX_TENTATIVAS" --dry-run --output json)
     fi
     [ -n "$PAPEL" ] && dry_args+=(--papel "$PAPEL")
+    [ -n "$DESPACHO" ] && dry_args+=(--despacho "$DESPACHO")
     [ -n "$RESERVA" ] && dry_args+=(--reserva "$RESERVA")
     [ -n "$GERACAO" ] && dry_args+=(--geracao "$GERACAO")
     [ -n "$pane_envio_dry" ] && dry_args+=(--pane "$pane_envio_dry")
@@ -316,161 +319,58 @@ if [ "$DRY_RUN" -eq 0 ]; then
           --arg agente "$AGENTE" --arg us "$US" --arg impedimento "$imp" --argjson bloqueia_apenas_us true --argjson central "$dry_out"
         exit 14 ;;
     esac
-    # S8 R9/R10: Central permitiria novo envio, mas o transporte não garante a sessão atomicamente (P2 Opção 1).
-    # Exige --pendencias-dir pertencente à mesma US, usa slug canônico por despacho (US + rodada + pane)
-    # sob flock para evitar duplicação concorrente e valida que a pendência retornada pertence à US e está aberta!
-    if [ -z "$PENDENCIAS_DIR" ]; then
-      emitir espera_decisao erro_intervencao "envio automático suspenso por P2 Opção 1 ($motivo_p2), porém --pendencias-dir não foi informado para registrar intervenção humana na Central" \
+    # S8 R11 (TG-145#P3 Opção 1A): Central cria e vincula a intervenção humana diretamente a partir do
+    # ID canônico do despacho (despacho_controle.id), derivando US, ciclo e rodada sem arquivo intermediário!
+    # Não confunde --reserva com --despacho e não infere destino por caminho, chave livre, pane ou texto.
+    if [ -z "$DESPACHO" ] || ! [[ "$DESPACHO" =~ ^[0-9]+$ ]] || [ "$DESPACHO" -le 0 ]; then
+      emitir espera_decisao erro_intervencao "envio automático suspenso por P2 Opção 1 ($motivo_p2), porém --despacho (ID de despacho_controle) ausente ou inválido; nenhum envio realizado" \
         --arg agente "$AGENTE" --arg us "$US" --arg chave "$CHAVE" --arg pane "$pane_alvo" --arg sessao "$sessao_alvo" \
-        --arg impedimento "pendencias_dir_obrigatorio" --argjson garantia_sessao_transporte false --argjson bloqueia_apenas_us true
+        --arg impedimento "despacho_ausente_para_intervencao" --argjson garantia_sessao_transporte false --argjson bloqueia_apenas_us true
       exit 14
     fi
-    if [[ "$US" == */* ]] && [[ "$PENDENCIAS_DIR" =~ ([^/]+)/TG-([0-9]+)(/[^/]+){0,2}/pendencias/?$ ]]; then
-      dir_proj="${BASH_REMATCH[1]}"
-      dir_ref="${BASH_REMATCH[2]}"
-      us_proj="${US%%/*}"
-      us_ref="${US##*/}"
-      if [ "$dir_proj" != "$us_proj" ] || [ "$dir_ref" != "$us_ref" ]; then
-        emitir espera_decisao erro_intervencao "diretório --pendencias-dir ($PENDENCIAS_DIR) pertence a outra US (${dir_proj}/${dir_ref}) e não a $US; nenhum arquivo gravado" \
-          --arg agente "$AGENTE" --arg us "$US" --arg chave "$CHAVE" --arg pendencias_dir "$PENDENCIAS_DIR" \
-          --arg impedimento "pendencias_dir_us_divergente" --argjson bloqueia_apenas_us true
-        exit 14
-      fi
-    fi
-    if ! mkdir -p "$PENDENCIAS_DIR" 2>/dev/null; then
-      emitir espera_decisao erro_intervencao "falha ao criar diretório de pendências $PENDENCIAS_DIR para intervenção humana P2" \
-        --arg agente "$AGENTE" --arg us "$US" --arg chave "$CHAVE" --arg impedimento "falha_escrita_pendencia" --argjson bloqueia_apenas_us true
+    int_args=(us retomada intervencao --despacho "$DESPACHO" --motivo "$motivo_p2" --us "$US" --rodada "$RODADA" --output json)
+    [ -n "$RESERVA" ] && int_args+=(--reserva "$RESERVA")
+    [ -n "$pane_alvo" ] && int_args+=(--pane "$pane_alvo")
+    [ -n "$sessao_alvo" ] && int_args+=(--sessao "$sessao_alvo")
+    [ -n "$CHAVE" ] && int_args+=(--chave "$CHAVE")
+    [ -n "$RELATORIO" ] && int_args+=(--relatorio "$RELATORIO")
+    [ -n "$SHA" ] && int_args+=(--sha "$SHA")
+    int_rc=0
+    int_out=$(orq "${int_args[@]}" 2>&1) || int_rc=$?
+    if [ "$int_rc" -ne 0 ]; then
+      int_err_cod=$(jq -r '.error.code // "falha_intervencao_central"' <<<"$int_out" 2>/dev/null || echo "falha_intervencao_central")
+      emitir espera_decisao erro_intervencao "falha ao registrar intervenção humana na Central para despacho $DESPACHO ($int_err_cod, código $int_rc); nenhum envio automático realizado" \
+        --arg agente "$AGENTE" --arg us "$US" --arg chave "$CHAVE" --arg despacho_id "$DESPACHO" \
+        --arg impedimento "$int_err_cod" --arg erro_central "$int_out" --argjson garantia_sessao_transporte false --argjson bloqueia_apenas_us true
       exit 14
     fi
-    pane_slug=$(printf '%s' "${pane_alvo:-sempane}" | tr '[:upper:]_/: ' '[:lower:]-----' | tr -cd 'a-z0-9-' | sed -E 's/-+/-/g; s/^-+//; s/-+$//' | cut -c1-20)
-    us_slug=$(printf '%s' "${US}" | tr '[:upper:]_/: ' '[:lower:]-----' | tr -cd 'a-z0-9-' | sed -E 's/-+/-/g; s/^-+//; s/-+$//' | cut -c1-20)
-    slug_arq="intervencao-${us_slug}-r${RODADA}-${pane_slug}"
-    pend_arq="$PENDENCIAS_DIR/${slug_arq}.md"
-    lock_arq="$PENDENCIAS_DIR/.${slug_arq}.lock"
-    imp_rc=0
-    imp_out=""
-    pend_chave=""
-    pend_us_ret=""
-    pend_estado_ret=""
-    exec 9>"$lock_arq" 2>/dev/null || true
-    command -v flock >/dev/null 2>&1 && flock -x 9 2>/dev/null || true
-    # Revalida se já existe pendência aberta para esta US sob a trava (concorrência S8!)
-    tem_pend_lock=$(tem_pendencia_aberta)
-    if [ "$tem_pend_lock" -gt 0 ]; then
-      command -v flock >/dev/null 2>&1 && flock -u 9 2>/dev/null || true
-      exec 9>&- 2>/dev/null || true
-      emitir espera_decisao aguardar_decisao "US $US já possui $tem_pend_lock pendência(s) humana(s) aberta(s)" \
-        --arg agente "$AGENTE" --arg us "$US" --argjson pendencias_abertas "$tem_pend_lock"
-      exit 12
-    fi
-    if [ ! -f "$pend_arq" ]; then
-      pend_tmp="$PENDENCIAS_DIR/.${slug_arq}.md.tmp.$$"
-      if ! cat >"$pend_tmp" <<EOF
----
-tipo: decisao
-titulo: Intervenção humana para retomada de ${US} (R${RODADA}, chave ${CHAVE})
-autor: coordenador
-opcoes:
-  - id: 1
-    titulo: Confirmar sessão e retomar manualmente
-    descricao: Validar a sessão ativa no pane ${pane_alvo:-desconhecido} e acionar o worker manualmente.
-    recomendada: true
-    acao: retomar_manual
-  - id: 2
-    titulo: Não retomar e encerrar a rodada
-    descricao: Manter a retomada suspensa sem enviar novo prompt.
-    acao: encerrar_rodada
----
-## Contexto
-A US ${US} (rodada R${RODADA}, agente ${AGENTE}, pane ${pane_alvo:-desconhecido}, sessão ${sessao_alvo:-ausente}, chave ${CHAVE}, despacho_intervencao: ${US}:r${RODADA}:${pane_alvo:-desconhecido}) ficou ociosa sem relatório válido, porém o envio automático foi suspenso conforme P2 Opção 1 (${motivo_p2}).
-
-## Pergunta
-Como prosseguir com a retomada da chave ${CHAVE} no pane ${pane_alvo:-desconhecido}?
-
-## Recomendação
-Opção 1. Validar manualmente a continuidade da sessão no pane ${pane_alvo:-desconhecido} antes de enviar novo prompt, preservando P1 Opção 1A e P2 Opção 1.
-
-## O que fica bloqueado
-Apenas o envio automático da chave ${CHAVE} na US ${US}. Detecção, relatórios, reconciliação e demais US seguem normalmente.
-
-## Evidências
-- Despacho: ${US}:r${RODADA}:${pane_alvo:-desconhecido}
-- US: ${US}, rodada: R${RODADA}, chave: ${CHAVE}
-- Agente: ${AGENTE}, pane: ${pane_alvo:-desconhecido}, sessão observada: ${sessao_alvo:-ausente}
-- Motivo da suspensão P2: ${motivo_p2}
-- Relatório esperado: ${RELATORIO} (SHA: ${SHA:-não informado})
-EOF
-      then
-        rm -f "$pend_tmp" 2>/dev/null || true
-        command -v flock >/dev/null 2>&1 && flock -u 9 2>/dev/null || true
-        exec 9>&- 2>/dev/null || true
-        emitir espera_decisao erro_intervencao "falha ao gravar arquivo de intervenção humana em $pend_arq" \
-          --arg agente "$AGENTE" --arg us "$US" --arg chave "$CHAVE" --arg impedimento "falha_escrita_pendencia" --argjson bloqueia_apenas_us true
-        exit 14
-      fi
-      if ! mv "$pend_tmp" "$pend_arq" 2>/dev/null; then
-        rm -f "$pend_tmp" 2>/dev/null || true
-        command -v flock >/dev/null 2>&1 && flock -u 9 2>/dev/null || true
-        exec 9>&- 2>/dev/null || true
-        emitir espera_decisao erro_intervencao "falha ao finalizar gravação de $pend_arq" \
-          --arg agente "$AGENTE" --arg us "$US" --arg chave "$CHAVE" --arg impedimento "falha_escrita_pendencia" --argjson bloqueia_apenas_us true
-        exit 14
-      fi
-    fi
-    imp_out=$(orq pend importar "$pend_arq" --output json 2>&1) || imp_rc=$?
-    command -v flock >/dev/null 2>&1 && flock -u 9 2>/dev/null || true
-    exec 9>&- 2>/dev/null || true
-    if [ "$imp_rc" -eq 0 ]; then
-      pend_chave=$(jq -r '.chave // .pendencia.chave // .id // ""' <<<"$imp_out" 2>/dev/null || true)
-      pend_us_ret=$(jq -r '.us // .pendencia.us // ""' <<<"$imp_out" 2>/dev/null || true)
-      pend_estado_ret=$(jq -r '.estado // .pendencia.estado // ""' <<<"$imp_out" 2>/dev/null || true)
-    else
-      # Idempotência: se já foi importada anteriormente, localiza a pendência aberta existente pelo slug!
-      lst_ab=$(orq pend list --abertas --output json 2>/dev/null || echo '[]')
-      pend_chave=$(jq -r --arg sl "$slug_arq" --arg us "$US" '[.[] | select((.slug // "") == $sl and (.us // "") == $us)][0].chave // ""' <<<"$lst_ab" 2>/dev/null || true)
-      pend_us_ret="$US"
-      pend_estado_ret="aberta"
-      if [ -z "$pend_chave" ]; then
-        emitir espera_decisao erro_intervencao "falha ao importar intervenção humana na Central (código $imp_rc); nenhum envio automático realizado" \
-          --arg agente "$AGENTE" --arg us "$US" --arg chave "$CHAVE" --arg pendencia_arquivo "$pend_arq" \
-          --arg impedimento "falha_importar_pendencia" --arg erro_central "$imp_out" --argjson bloqueia_apenas_us true
-        exit 14
-      fi
-    fi
-    if [ -n "$pend_us_ret" ] && [ "$pend_us_ret" != "$US" ]; then
-      emitir espera_decisao erro_intervencao "pendência importada ($pend_chave) pertence à US $pend_us_ret e não a $US" \
-        --arg agente "$AGENTE" --arg us "$US" --arg chave "$CHAVE" --arg pendencia_chave "$pend_chave" --arg pendencia_arquivo "$pend_arq" \
-        --arg impedimento "pendencia_us_divergente" --argjson bloqueia_apenas_us true
+    pend_chave=$(jq -r '.pendencia_chave // ""' <<<"$int_out" 2>/dev/null || true)
+    pend_us_ret=$(jq -r '.us // ""' <<<"$int_out" 2>/dev/null || true)
+    pend_estado_ret=$(jq -r '.estado // ""' <<<"$int_out" 2>/dev/null || true)
+    pend_vetada=$(jq -r '.vetada // false' <<<"$int_out" 2>/dev/null || echo "false")
+    pend_ja_existe=$(jq -r '.ja_existe // false' <<<"$int_out" 2>/dev/null || echo "false")
+    if [ -z "$pend_chave" ] || [ -z "$pend_estado_ret" ]; then
+      emitir espera_decisao erro_intervencao "resposta da Central sem confirmação de pendência para despacho $DESPACHO; nenhum envio realizado" \
+        --arg agente "$AGENTE" --arg us "$US" --arg chave "$CHAVE" --arg despacho_id "$DESPACHO" \
+        --arg impedimento "falha_intervencao_central" --arg erro_central "$int_out" --argjson garantia_sessao_transporte false --argjson bloqueia_apenas_us true
       exit 14
     fi
-    if [[ "$US" == */* ]] && [ -n "$pend_chave" ] && [[ "$pend_chave" == */*#P* ]] && [[ "$pend_chave" != "${US}#P"* ]]; then
-      emitir espera_decisao erro_intervencao "chave da pendência importada ($pend_chave) não pertence à US $US" \
-        --arg agente "$AGENTE" --arg us "$US" --arg chave "$CHAVE" --arg pendencia_chave "$pend_chave" --arg pendencia_arquivo "$pend_arq" \
-        --arg impedimento "pendencia_us_divergente" --argjson bloqueia_apenas_us true
-      exit 14
-    fi
-    if [ -z "$pend_chave" ]; then
-      emitir espera_decisao erro_intervencao "importação de $pend_arq não retornou chave de pendência na Central" \
-        --arg agente "$AGENTE" --arg us "$US" --arg chave "$CHAVE" --arg pendencia_arquivo "$pend_arq" \
-        --arg impedimento "falha_importar_pendencia" --arg erro_central "$imp_out" --argjson bloqueia_apenas_us true
-      exit 14
-    fi
-    # S8 R10: se a importação devolveu registro já existente (não "registrada" nova),
-    # confirma na Central que a pendência realmente continua ABERTA (nunca re-anuncia decisão já encerrada!).
-    if [ -n "$pend_estado_ret" ] && [ "$pend_estado_ret" != "registrada" ] && [ "$pend_estado_ret" != "aberta" ]; then
-      lst_conf=$(orq pend list --abertas --output json 2>/dev/null || echo '[]')
-      esta_aberta=$(jq -r --arg ch "$pend_chave" '[.[] | select((.chave // "") == $ch)] | length' <<<"$lst_conf" 2>/dev/null || echo 0)
-      if [ "$esta_aberta" -eq 0 ]; then
-        emitir ocioso_sem_relatorio impedimento "intervenção humana $pend_chave para este despacho já está encerrada na Central; não reaberta automaticamente" \
-          --arg agente "$AGENTE" --arg us "$US" --arg chave "$CHAVE" --arg pendencia_chave "$pend_chave" --arg pendencia_arquivo "$pend_arq" \
-          --arg impedimento "decisao_intervencao_ja_encerrada" --argjson bloqueia_apenas_us true
+    if [ "$pend_estado_ret" != "aberta" ]; then
+      if [ "$pend_vetada" = "true" ]; then
+        emitir ocioso_sem_relatorio impedimento "retomada impedida (retomada_vetada_por_decisao_humana); intervenção $pend_chave vetou o despacho $DESPACHO" \
+          --arg agente "$AGENTE" --arg us "$pend_us_ret" --arg chave "$CHAVE" --arg despacho_id "$DESPACHO" --arg pendencia_chave "$pend_chave" \
+          --arg impedimento "retomada_vetada_por_decisao_humana" --argjson central "$int_out" --argjson bloqueia_apenas_us true
         exit 14
       fi
+      emitir ocioso_sem_relatorio impedimento "intervenção humana $pend_chave para despacho $DESPACHO já está encerrada ($pend_estado_ret) na Central; não reaberta automaticamente" \
+        --arg agente "$AGENTE" --arg us "$pend_us_ret" --arg chave "$CHAVE" --arg despacho_id "$DESPACHO" --arg pendencia_chave "$pend_chave" \
+        --arg impedimento "decisao_intervencao_ja_encerrada" --argjson central "$int_out" --argjson bloqueia_apenas_us true
+      exit 14
     fi
-    emitir espera_decisao intervencao_humana_sessao "envio automático suspenso por P2 Opção 1 ($motivo_p2); intervenção humana registrada na Central ($pend_chave) sem gastar orçamento nem enviar prompt" \
-      --arg agente "$AGENTE" --arg us "$US" --arg chave "$CHAVE" --arg pane "$pane_alvo" --arg sessao "$sessao_alvo" \
-      --arg impedimento "$motivo_p2" --arg pendencia_arquivo "$pend_arq" --arg pendencia_chave "$pend_chave" \
-      --argjson garantia_sessao_transporte false --argjson bloqueia_apenas_us true
+    emitir espera_decisao intervencao_humana_sessao "envio automático suspenso por P2 Opção 1 ($motivo_p2); intervenção humana registrada diretamente na Central ($pend_chave, despacho $DESPACHO) sem gastar orçamento nem enviar prompt" \
+      --arg agente "$AGENTE" --arg us "$pend_us_ret" --arg chave "$CHAVE" --arg despacho_id "$DESPACHO" --arg pane "$pane_alvo" --arg sessao "$sessao_alvo" \
+      --arg impedimento "$motivo_p2" --arg pendencia_chave "$pend_chave" \
+      --argjson ja_existe "$pend_ja_existe" --argjson garantia_sessao_transporte false --argjson bloqueia_apenas_us true --argjson central "$int_out"
     exit 12
   fi
 fi
@@ -479,6 +379,7 @@ fi
 pane_envio="${pane_obs:-$PANE}"
 sol_args=(us retomada solicitar "$US" --chave "$CHAVE" --rodada "$RODADA" --modo "$MODO" --motivo "$MOTIVO" --status-pane "$st" --max-tentativas "$MAX_TENTATIVAS" --output json)
 [ -n "$PAPEL" ] && sol_args+=(--papel "$PAPEL")
+[ -n "$DESPACHO" ] && sol_args+=(--despacho "$DESPACHO")
 [ -n "$RESERVA" ] && sol_args+=(--reserva "$RESERVA")
 [ -n "$GERACAO" ] && sol_args+=(--geracao "$GERACAO")
 [ -n "$pane_envio" ] && sol_args+=(--pane "$pane_envio")
@@ -648,6 +549,7 @@ fi
 # Se o comando falhar ou retornar qualquer recusa, NUNCA transmite prompt!
 pre_args=(us retomada solicitar "$US" --chave "$CHAVE" --rodada "$RODADA" --confirmar-pre-envio --output json)
 [ -n "$PAPEL" ] && pre_args+=(--papel "$PAPEL")
+[ -n "$DESPACHO" ] && pre_args+=(--despacho "$DESPACHO")
 [ -n "$RESERVA" ] && pre_args+=(--reserva "$RESERVA")
 [ -n "$GERACAO" ] && pre_args+=(--geracao "$GERACAO")
 [ -n "$pane_obs2" ] && pre_args+=(--pane "$pane_obs2")
@@ -698,9 +600,26 @@ if rel_out_final=$(validar_rel 2>/dev/null); then
     # em_envio como 'impedida' (--recusa-pre-envio) para não deixar trava/incerta fictícia!
     upd_ent_cod=$(jq -r '.error.code // ""' <<<"$upd_ent_out" 2>/dev/null || true)
     if [ "$upd_ent_cod" = "versao_entrega_incompativel" ]; then
-      orq us retomada atualizar "$US" --chave "$CHAVE" --status impedida --recusa-pre-envio --impedimento "entrega_incompativel_antes_envio" "${upd_tok_args[@]}" --output json >/dev/null 2>&1 || true
-      emitir entrega_valida entrega_incompativel "relatório na fronteira do envio recusado pela Central (versao_entrega_incompativel); trava liberada sem envio" \
-        --arg agente "$AGENTE" --arg us "$US" --arg impedimento "versao_entrega_incompativel" --arg erro_central "$upd_ent_out" --argjson relatorio "$rel_out_final" --argjson bloqueia_apenas_us true
+      # S10 R11: só anuncia trava liberada após confirmar status=impedida persistido na Central!
+      # Se a resposta se perdeu ou falhou, relê o estado real via `orq us retomada listar` antes de concluir.
+      lib_rc=0
+      lib_out=$(orq us retomada atualizar "$US" --chave "$CHAVE" --status impedida --recusa-pre-envio --impedimento "entrega_incompativel_antes_envio" "${upd_tok_args[@]}" --output json 2>&1) || lib_rc=$?
+      st_lib=""
+      if [ "$lib_rc" -eq 0 ]; then
+        st_lib=$(jq -r '.status // ""' <<<"$lib_out" 2>/dev/null || true)
+      fi
+      if [ "$st_lib" != "impedida" ]; then
+        st_lib=$(consultar_status_central 2>/dev/null || true)
+      fi
+      if [ "$st_lib" = "impedida" ]; then
+        emitir entrega_valida entrega_incompativel "relatório na fronteira do envio recusado pela Central (versao_entrega_incompativel); trava liberada sem envio" \
+          --arg agente "$AGENTE" --arg us "$US" --arg impedimento "versao_entrega_incompativel" --arg estado_central "impedida" \
+          --arg erro_central "$upd_ent_out" --argjson trava_liberada true --argjson relatorio "$rel_out_final" --argjson bloqueia_apenas_us true
+        exit 14
+      fi
+      emitir entrega_valida falha_liberacao_pre_envio "relatório na fronteira do envio recusado (versao_entrega_incompativel), mas falha ao confirmar liberação da trava na Central (estado=${st_lib:-desconhecido}); nenhum prompt enviado" \
+        --arg agente "$AGENTE" --arg us "$US" --arg impedimento "falha_liberacao_trava_pre_envio" --arg estado_central "${st_lib:-desconhecido}" \
+        --arg erro_central "$lib_out" --argjson trava_liberada false --argjson relatorio "$rel_out_final" --argjson bloqueia_apenas_us true
       exit 14
     fi
     emitir entrega_valida erro_central "relatório apareceu na fronteira do envio mas a Central rejeitou a atualização da entrega (código $upd_ent_rc); prompt não enviado" \

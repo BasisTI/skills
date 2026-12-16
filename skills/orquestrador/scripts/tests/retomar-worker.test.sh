@@ -183,19 +183,53 @@ RELEOF
   echo '{"autorizada":true,"acao":"retomar","bloqueia_apenas_us":true,"retomada":{"chave":"k1","tentativa":1,"max_tentativas":2,"status":"autorizada"}}'
   exit 0
 fi
+if [ "$1" = "us" ] && [ "$2" = "retomada" ] && [ "$3" = "intervencao" ]; then
+  if [ -f "$TEST_STATE/falha_intervencao_central" ]; then
+    echo '{"error":{"code":"despacho_nao_encontrado","cause":"despacho inexistente"}}' >&2
+    exit 4
+  fi
+  if [ -f "$TEST_STATE/intervencao_vetada" ]; then
+    echo '{"despacho_id":42,"us":"orq/143","ciclo":1,"rodada":6,"pendencia_numero":1,"pendencia_chave":"orq/143#P1","estado":"resolvida","ja_existe":true,"vetada":true,"acao_escolhida":"encerrar_rodada"}'
+    exit 0
+  fi
+  echo '{"despacho_id":42,"us":"orq/143","ciclo":1,"rodada":6,"pendencia_numero":1,"pendencia_chave":"orq/143#P1","estado":"aberta","ja_existe":false,"vetada":false}'
+  exit 0
+fi
 if [ "$1" = "us" ] && [ "$2" = "retomada" ] && [ "$3" = "listar" ]; then
   if [ -f "$TEST_STATE/status_central_enviada" ]; then
     ch=$(cat "$TEST_STATE/status_central_enviada")
     printf '[{"chave":"%s","status":"enviada"}]\n' "$ch"
     exit 0
   fi
+  if [ -f "$TEST_STATE/status_central_impedida" ]; then
+    ch=$(cat "$TEST_STATE/status_central_impedida")
+    printf '[{"chave":"%s","status":"impedida"}]\n' "$ch"
+    exit 0
+  fi
+  if [ -f "$TEST_STATE/status_central_em_envio" ]; then
+    ch=$(cat "$TEST_STATE/status_central_em_envio")
+    printf '[{"chave":"%s","status":"em_envio"}]\n' "$ch"
+    exit 0
+  fi
   echo '[]'
   exit 0
 fi
 if [ "$1" = "us" ] && [ "$2" = "retomada" ] && [ "$3" = "atualizar" ]; then
+  if printf '%s\n' "$*" | grep -q -- "--entrega-antes-envio" && [ -f "$TEST_STATE/recusa_versao_pre_envio" ]; then
+    echo '{"error":{"code":"versao_entrega_incompativel","cause":"v1 < v3"}}' >&2
+    exit 4
+  fi
+  if printf '%s\n' "$*" | grep -q -- "--recusa-pre-envio" && [ -f "$TEST_STATE/falha_recusa_pre_envio" ]; then
+    echo "falha_rede_pre_envio" >&2
+    exit 5
+  fi
   if [ -f "$TEST_STATE/falha_atualizar" ]; then
     echo "atualizacao_perdida" >&2
     exit 1
+  fi
+  if printf '%s\n' "$*" | grep -q -- "--status impedida"; then
+    echo '{"status":"impedida"}'
+    exit 0
   fi
   echo '{"status":"ok"}'
   exit 0
@@ -542,33 +576,37 @@ assert_case "S1/O10 R7: falha ao gravar entrega tardia na fronteira devolve erro
   --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-falhaent
 rm -f "$STATE/relatorio_no_pre_envio" "$STATE/falha_atualizar" "$REL"
 
-# 29. S2/S8 R9 (P2 Opção 1): Herdr instalado sem --session-id -> ZERO prompts, saída 12 (intervencao_humana_sessao), cria 1 pendência completa e importa!
+# 29. S2/S8 R11 (TG-145#P3 Opção 1A): Herdr instalado sem --session-id -> ZERO prompts, sem arquivo em --pendencias-dir,
+# exige --despacho e cria intervenção diretamente na Central (`orq us retomada intervencao --despacho`)!
 rm -f "$REL" "$STATE/prompts.log"
 PDIR="$TMP/pend_p2"
+mkdir -p "$PDIR"
 touch "$STATE/herdr_sem_garantia"
-assert_case "S2/S8 R9 (P2): sem --pendencias-dir retorna erro_intervencao (saída 14)" 14 espera_decisao erro_intervencao \
-  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-p2-semdir
-assert_case "S2/S8 R9 (P2): transporte sem --session-id suspende envio com intervencao_humana_sessao (saída 12)" 12 espera_decisao intervencao_humana_sessao \
-  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-p2 --pendencias-dir "$PDIR"
-if [ -f "$STATE/prompts.log" ] || [ "$(ls -1 "$PDIR" 2>/dev/null | wc -l)" -ne 1 ]; then
-  echo "FAIL S2/S8 R9 (P2): esperava 0 prompts e 1 arquivo de pendência"
+assert_case "S8 R11 (P3 1A): sem --despacho retorna erro_intervencao (saída 14)" 14 espera_decisao erro_intervencao \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-p2-semdesp --pendencias-dir "$PDIR"
+assert_case "S8 R11 (P3 1A): com --despacho registra intervenção direta na Central (saída 12, 0 arquivos)" 12 espera_decisao intervencao_humana_sessao \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --despacho 42 --chave k-p2 --pendencias-dir "$PDIR"
+if [ -f "$STATE/prompts.log" ] || [ "$(ls -1 "$PDIR" 2>/dev/null | wc -l)" -ne 0 ]; then
+  echo "FAIL S8 R11 (P3 1A): esperava 0 prompts e 0 arquivos em $PDIR"
   falhas=$((falhas + 1))
 else
-  echo "ok   S2/S8 R9 (P2): zero prompts e 1 pendência completa de intervenção humana criada e importada"
+  echo "ok   S8 R11 (P3 1A): zero prompts e zero arquivos em $PDIR (intervenção criada diretamente na Central)"
 fi
-touch "$STATE/falha_importar_pend"
-assert_case "S8 R9 (P2): falha ao importar pendência retorna erro_intervencao (saída 14)" 14 espera_decisao erro_intervencao \
-  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-p2-impfail --pendencias-dir "$PDIR"
-rm -f "$STATE/falha_importar_pend"
-assert_case "S8 R10 (P2): --pendencias-dir de outra US (TG-145 para orq/143) retorna erro_intervencao (saída 14)" 14 espera_decisao erro_intervencao \
-  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-p2-outraus --pendencias-dir "$TMP/orq/TG-145/pendencias"
+touch "$STATE/falha_intervencao_central"
+assert_case "S8 R11 (P3 1A): falha na Central ao registrar intervenção retorna erro_intervencao (saída 14)" 14 espera_decisao erro_intervencao \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --despacho 999 --chave k-p2-fail
+rm -f "$STATE/falha_intervencao_central"
+touch "$STATE/intervencao_vetada"
+assert_case "S8 R11 (P3 1A): intervenção já vetada devolve impedimento (saída 14)" 14 ocioso_sem_relatorio impedimento \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --despacho 42 --chave k-p2-veto
+rm -f "$STATE/intervencao_vetada"
 rm -f "$STATE/herdr_sem_garantia"
 
-# 30. S2 R8 (sessão ausente): agent_session ausente (apenas terminal_id) -> ZERO prompts, saída 12!
+# 30. S2 R8 (sessão ausente): agent_session ausente (apenas terminal_id) -> ZERO prompts, saída 12 com --despacho!
 rm -f "$REL" "$STATE/prompts.log"
 touch "$STATE/sessao_ausente"
-assert_case "S2 R8: sessão ausente (só terminal_id) suspende envio (saída 12)" 12 espera_decisao intervencao_humana_sessao \
-  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-sem-sessao --pendencias-dir "$PDIR"
+assert_case "S2 R8/R11: sessão ausente (só terminal_id) suspende envio via Central (saída 12)" 12 espera_decisao intervencao_humana_sessao \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --despacho 42 --chave k-sem-sessao
 if [ -f "$STATE/prompts.log" ]; then
   echo "FAIL S2 R8: não deveria enviar prompt com sessão ausente"
   falhas=$((falhas + 1))
@@ -576,6 +614,20 @@ else
   echo "ok   S2 R8: zero prompts enviados quando apenas terminal_id está presente"
 fi
 rm -f "$STATE/sessao_ausente"
+
+# 33. S10 R11: recusa pré-envio com falha ao liberar trava (estado ainda em_envio) NÃO anuncia trava liberada!
+rm -f "$REL" "$STATE/prompts.log"
+echo "$REL" >"$STATE/relatorio_no_pre_envio"
+touch "$STATE/recusa_versao_pre_envio" "$STATE/falha_recusa_pre_envio"
+echo "k-s10-rejeita" >"$STATE/status_central_em_envio"
+assert_case "S10 R11: falha na liberação pré-envio com em_envio retorna falha_liberacao_pre_envio (saída 14)" 14 entrega_valida falha_liberacao_pre_envio \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-s10-rejeita
+rm -f "$STATE/status_central_em_envio" "$REL"
+# S10 R11 (finalperda): resposta perdida mas estado persistido confirmado como 'impedida' anuncia entrega_incompativel!
+echo "k-s10-perda" >"$STATE/status_central_impedida"
+assert_case "S10 R11: resposta perdida mas status=impedida confirmado na Central anuncia entrega_incompativel (saída 14)" 14 entrega_valida entrega_incompativel \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-s10-perda
+rm -f "$STATE/relatorio_no_pre_envio" "$STATE/recusa_versao_pre_envio" "$STATE/falha_recusa_pre_envio" "$STATE/status_central_impedida" "$REL"
 
 # 31. S2 R8 (troca após última leitura): transporte atômico devolve session_mismatch -> impedida sem entregar!
 rm -f "$REL" "$STATE/prompts.log"
