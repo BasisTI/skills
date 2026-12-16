@@ -408,6 +408,37 @@ EOF
 check "S1 R11: PR e Pull Request coincidentes com caixa distinta (BasisTI/basisti) aceito" 0 ok \
   --arquivo "$TMP/s1_r11_ok.md" --rodada 1 --pr https://github.com/BasisTI/orq/pull/76 --sha f85b180
 
+# 29. S1 R12: número abreviado (#77 ou 77) numa coluna equivalente de PR é identidade comparável,
+# nas duas ordens; o mesmo número (#76) é coerente.
+for par in "orq#76 | #77" "#77 | orq#76" "orq#76 | 77" "77 | orq#76"; do
+  printf '# Relatório R1\nRodada: 1\n\n| PR | Pull Request | SHA Head | Versão |\n|---|---|---|---|\n| %s | f85b180 | 3 |\n\n## Evidências\n- ok\n' "$par" >"$TMP/s1_r12_num.md"
+  check "S1 R12: colunas de PR \"$par\" rejeitadas como pr_ambigua" 1 pr_ambigua \
+    --arquivo "$TMP/s1_r12_num.md" --rodada 1 --pr https://github.com/BasisTI/orq/pull/76 --sha f85b180
+done
+printf '# Relatório R1\nRodada: 1\n\n| PR | Pull Request | SHA Head | Versão |\n|---|---|---|---|\n| orq#76 | #76 | f85b180 | 3 |\n\n## Evidências\n- ok\n' >"$TMP/s1_r12_num_ok.md"
+check "S1 R12: orq#76 e #76 coerentes aceitos" 0 ok \
+  --arquivo "$TMP/s1_r12_num_ok.md" --rodada 1 --pr https://github.com/BasisTI/orq/pull/76 --sha f85b180
+
+# 30. S1 R12: dois SHAs incompatíveis no mesmo bloco textual da PR (em linhas "SHA:" diferentes ou na
+# mesma linha), nas duas ordens, e SHA sem versão que contradiz a tabela da mesma PR: sha_ambiguo.
+for shas in "f85b180 aabbccd" "aabbccd f85b180"; do
+  set -- $shas
+  printf '# Entrega R1\nRodada: 1\nPR: https://github.com/BasisTI/orq/pull/76\nSHA: %s\nSHA: %s\nVersão: 3\nResultado: OK\n' "$1" "$2" >"$TMP/s1_r12_bloco.md"
+  check "S1 R12: bloco textual com SHA $1 e $2 rejeitado como sha_ambiguo" 1 sha_ambiguo \
+    --arquivo "$TMP/s1_r12_bloco.md" --rodada 1 --pr https://github.com/BasisTI/orq/pull/76 --sha f85b180
+done
+printf '# Entrega R1\nRodada: 1\nPR: https://github.com/BasisTI/orq/pull/76\nSHA: f85b180 aabbccd\nVersão: 3\nResultado: OK\n' >"$TMP/s1_r12_linha.md"
+check "S1 R12: dois SHAs na mesma linha SHA: rejeitados como sha_ambiguo" 1 sha_ambiguo \
+  --arquivo "$TMP/s1_r12_linha.md" --rodada 1 --pr https://github.com/BasisTI/orq/pull/76 --sha f85b180
+printf '# Entrega R1\nRodada: 1\n| PR | SHA Head | Versão |\n|---|---|---|\n| orq#76 | f85b180 | 3 |\nPR: https://github.com/BasisTI/orq/pull/76\nSHA: aabbccd\nResultado: OK\n' >"$TMP/s1_r12_cruzado.md"
+check "S1 R12: SHA textual sem versão que contradiz a tabela da mesma PR rejeitado" 1 sha_ambiguo \
+  --arquivo "$TMP/s1_r12_cruzado.md" --rodada 1 --pr https://github.com/BasisTI/orq/pull/76 --sha f85b180
+printf '# Entrega R1\nRodada: 1\nPR: https://github.com/BasisTI/orq/pull/76\nSHA: f85b180\nVersão: 3\nResultado: OK\n' >"$TMP/s1_r12_bloco_ok.md"
+check "S1 R12: controle — bloco textual com um SHA aceito" 0 ok \
+  --arquivo "$TMP/s1_r12_bloco_ok.md" --rodada 1 --pr https://github.com/BasisTI/orq/pull/76 --sha f85b180
+check "S1/O10 R12: --pr com porta padrão :443 casa a mesma PR" 0 ok \
+  --arquivo "$TMP/s1_r12_bloco_ok.md" --rodada 1 --pr https://github.com:443/BasisTI/orq/pull/76 --sha f85b180
+
 if [ "$falhas" -gt 0 ]; then
   echo "FALHOU: $falhas caso(s)"
   exit 1

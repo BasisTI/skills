@@ -90,6 +90,18 @@ def contem_marcador_incompleto(texto: str) -> bool:
     return bool(INCOMPLETO_VALOR_RE.search(limpo))
 
 
+def canonicalizar_host(host: str) -> str:
+    """S1/O10 R12: host da forja em minúsculas, sem a porta padrão (:443 ou :80)."""
+    h = host.strip().lower()
+    for porta in (":443", ":80"):
+        if h.endswith(porta):
+            h = h[: -len(porta)]
+    return h
+
+
+NUMERO_PR_CELULA_RE = re.compile(r"^#?([0-9]+)$")
+
+
 def extrair_pr_alvo(pr_spec: str) -> tuple[str, str, str, str]:
     """Retorna (host, org, repo, num) normalizados em minúsculas."""
     s = pr_spec.strip().lower()
@@ -97,7 +109,7 @@ def extrair_pr_alvo(pr_spec: str) -> tuple[str, str, str, str]:
         return ("", "", "", "")
     m = PR_URL_RE.search(s)
     if m:
-        host = m.group(1).lower()
+        host = canonicalizar_host(m.group(1))
         org = m.group(2).strip("/").lower()
         return (host, org, m.group(3).lower(), m.group(4))
     m2 = PR_CURTA_RE.search(s)
@@ -109,6 +121,10 @@ def extrair_pr_alvo(pr_spec: str) -> tuple[str, str, str, str]:
 def pr_casa(cand: tuple[str, str, str, str], alvo: tuple[str, str, str, str]) -> bool:
     c_host, c_org, c_repo, c_num = cand
     a_host, a_org, a_repo, a_num = alvo
+    if not c_repo and c_num and a_num and not c_host and not c_org:
+        # S1 R12: célula só com o número ("#76" ou "76") casa apenas pelo número; o conflito com
+        # outra coluna de identidade da mesma linha é tratado à parte (pr_ambigua).
+        return c_num == a_num
     if not c_repo or not c_num or not a_repo or not a_num:
         return False
     if c_repo != a_repo or c_num != a_num:
@@ -212,6 +228,7 @@ def extrair_shas_e_versao_entrega(
     pr_corrente: tuple[str, str, str, str] | None = None
     ver_corrente: int | None = None
     versoes_bloco: list[int] = []
+    shas_bloco: dict[int | None, list[str]] = {}
     ultimo_idx_bloco: int = -1
 
     cols_sha: list[int] | None = None
@@ -376,6 +393,11 @@ def extrair_shas_e_versao_entrega(
                     cel_id = celulas[idx].strip("`* ")
                     if not cel_id:
                         continue
+                    m_num = NUMERO_PR_CELULA_RE.fullmatch(cel_id)
+                    if m_num:
+                        # S1 R12: número isolado ("#77" ou "77") numa coluna de PR é identidade comparável.
+                        id_cands.append(("", "", "", m_num.group(1)))
+                        continue
                     cand_cel = extrair_pr_alvo(cel_id)
                     if cand_cel[2] or cand_cel[3]:
                         id_cands.append(cand_cel)
@@ -416,6 +438,7 @@ def extrair_shas_e_versao_entrega(
                 pr_corrente = cand_txt
                 ver_corrente = None
                 versoes_bloco = []
+                shas_bloco = {}
                 ultimo_idx_bloco = -1
         m_ver_any = VERSAO_FIELD_ANY_RE.match(ln)
         if m_ver_any:
@@ -441,6 +464,14 @@ def extrair_shas_e_versao_entrega(
         m_field = SHA_FIELD_RE.match(ln)
         if m_field:
             if pr_bloco_casa_alvo(pr_corrente):
+                # S1 R12: dois SHAs incompatíveis no mesmo bloco textual da mesma PR (na mesma linha ou em
+                # linhas "SHA:" diferentes) tornam a identidade da entrega ambígua, em qualquer ordem.
+                # Linhas com versões distintas no mesmo bloco (histórico versionado) não conflitam entre si.
+                shas_linha = [m.group(1).lower() for m in SHA_HEX_RE.finditer(m_field.group(1))]
+                ja_na_versao = shas_bloco.setdefault(ver_corrente, [])
+                if shas_conflitam(ja_na_versao + shas_linha):
+                    conflito_identidade = conflito_identidade or "sha_ambiguo"
+                ja_na_versao.extend(shas_linha)
                 for m in SHA_HEX_RE.finditer(m_field.group(1)):
                     sha_val = m.group(1).lower()
                     if len(set(versoes_bloco)) > 1:
@@ -463,6 +494,20 @@ def extrair_shas_e_versao_entrega(
         elif alvo_repo:
             if not any(c[2] == alvo_repo for c in prs_textuais):
                 pr_textual_divergente = True
+
+    # S1 R12: com PR/repositório alvo, um SHA declarado sem versão (tabela sem coluna de versão ou bloco
+    # textual sem "Versão:") que contradiz outro SHA da mesma PR, em qualquer fonte e ordem, é ambíguo.
+    # Linhas versionadas distintas (v1 e v2 em linhas próprias) continuam sendo histórico válido.
+    if (alvo_repo or alvo_num) and not conflito_identidade:
+        sem_versao = [sv for sv, vv in encontrados_pares if vv is None]
+        com_versao = [sv for sv, vv in encontrados_pares if vv is not None]
+        if shas_conflitam(sem_versao):
+            conflito_identidade = "sha_ambiguo"
+        elif sem_versao and com_versao:
+            for sv in sem_versao:
+                if all(shas_conflitam([sv, w]) for w in com_versao):
+                    conflito_identidade = "sha_ambiguo"
+                    break
 
     versao_final = versoes_fallback[0] if versoes_fallback else None
     return (encontrados_pares, versao_final, pr_textual_divergente, versao_invalida, conflito_identidade)

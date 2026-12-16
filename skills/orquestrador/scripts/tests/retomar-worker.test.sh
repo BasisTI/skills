@@ -184,6 +184,13 @@ RELEOF
   exit 0
 fi
 if [ "$1" = "us" ] && [ "$2" = "retomada" ] && [ "$3" = "intervencao" ]; then
+  printf '%s\n' "$*" >>"$TEST_STATE/intervencao.log"
+  if printf '%s\n' "$*" | grep -q -- "--somente-existente"; then
+    # S8 R12: consulta sem criar; devolve a sessão vigente recebida como gravada no vínculo.
+    sess=$(printf '%s\n' "$@" | awk 'p { print; exit } $0 == "--sessao" { p = 1 }')
+    printf '{"despacho_id":42,"us":"orq/143","rodada":6,"pendencia_chave":"orq/143#P1","estado":"aberta","ja_existe":true,"vigente":true,"sessao_observada":"%s","sessao_abertura":"sess-A","sessao_atualizada":true}\n' "$sess"
+    exit 0
+  fi
   if [ -f "$TEST_STATE/falha_intervencao_central" ]; then
     echo '{"error":{"code":"despacho_nao_encontrado","cause":"despacho inexistente"}}' >&2
     exit 4
@@ -227,11 +234,9 @@ if [ "$1" = "us" ] && [ "$2" = "retomada" ] && [ "$3" = "atualizar" ]; then
     echo "atualizacao_perdida" >&2
     exit 1
   fi
-  if printf '%s\n' "$*" | grep -q -- "--status impedida"; then
-    echo '{"status":"impedida"}'
-    exit 0
-  fi
-  echo '{"status":"ok"}'
+  # Como a Central real, devolve a tentativa com o status efetivamente gravado (S10 R12 confere).
+  st_pedido=$(printf '%s\n' "$@" | awk 'p { print; exit } $0 == "--status" { p = 1 }')
+  printf '{"status":"%s"}\n' "${st_pedido:-ok}"
   exit 0
 fi
 echo '{}'
@@ -649,6 +654,89 @@ touch "$STATE/falha_relatorio_central"
 assert_case "S1 R8: falha ao persistir relatório intermediário devolve erro_central (saída 14)" 14 entrega_valida erro_central \
   --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-rel-interm-fail
 rm -f "$STATE/relatorio_no_instante" "$STATE/falha_relatorio_central" "$REL"
+
+# 34. S10 R12: toda recusa anterior ao envio confirma a gravação. Sessão muda na fronteira (após a
+# confirmação pré-envio) e a gravação de --recusa-pre-envio falha antes de gravar: estado em_envio,
+# falha_liberacao_pre_envio, trava_liberada=false e zero prompts. Controle: gravação ok -> impedimento.
+rm -f "$REL" "$STATE/prompts.log"
+touch "$STATE/trocar_sessao_apos_pre" "$STATE/falha_recusa_pre_envio"
+echo "k-s10-sessao" >"$STATE/status_central_em_envio"
+out34=$("$RETOMAR" --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-s10-sessao 2>&1) && rc34=0 || rc34=$?
+if [ "$rc34" -eq 14 ] && [ "$(jq -r .acao <<<"$out34")" = "falha_liberacao_pre_envio" ] && [ "$(jq -r .trava_liberada <<<"$out34")" = "false" ] &&
+  [ "$(jq -r .estado_central <<<"$out34")" = "em_envio" ] && [ "$(jq -r .impedimento <<<"$out34")" = "sessao_mudou_no_envio" ] && [ ! -f "$STATE/prompts.log" ]; then
+  echo "ok   S10 R12: mudança de sessão na fronteira com falha de gravação não anuncia trava liberada"
+else
+  echo "FAIL S10 R12 (sessão/falha): rc=$rc34 out=$out34"
+  falhas=$((falhas + 1))
+fi
+rm -f "$STATE/falha_recusa_pre_envio" "$STATE/status_central_em_envio"
+echo "sess-A" >"$STATE/sessao_exec1"
+out34b=$("$RETOMAR" --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-s10-sessao-ok 2>&1) && rc34b=0 || rc34b=$?
+if [ "$rc34b" -eq 14 ] && [ "$(jq -r .acao <<<"$out34b")" = "impedimento" ] && [ "$(jq -r .trava_liberada <<<"$out34b")" = "true" ] &&
+  [ "$(jq -r .estado_central <<<"$out34b")" = "impedida" ] && [ ! -f "$STATE/prompts.log" ]; then
+  echo "ok   S10 R12: controle — gravação confirmada anuncia impedimento com trava_liberada=true"
+else
+  echo "FAIL S10 R12 (controle): rc=$rc34b out=$out34b"
+  falhas=$((falhas + 1))
+fi
+rm -f "$STATE/trocar_sessao_apos_pre"
+echo "sess-A" >"$STATE/sessao_exec1"
+
+# 35. S10 R12: pendência abriu entre a autorização e o envio e o cancelamento não foi gravado:
+# não anuncia "retomada cancelada" como confirmada (falha_liberacao_pre_envio, saída 14).
+rm -f "$REL" "$STATE/prompts.log"
+touch "$STATE/pend_no_envio" "$STATE/falha_atualizar"
+out35=$("$RETOMAR" --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-s10-pend 2>&1) && rc35=0 || rc35=$?
+if [ "$rc35" -eq 14 ] && [ "$(jq -r .acao <<<"$out35")" = "falha_liberacao_pre_envio" ] && [ "$(jq -r .status_pedido <<<"$out35")" = "cancelada" ] &&
+  [ "$(jq -r .trava_liberada <<<"$out35")" = "false" ] && [ ! -f "$STATE/prompts.log" ]; then
+  echo "ok   S10 R12: cancelamento não gravado é informado como falha de liberação"
+else
+  echo "FAIL S10 R12 (cancelamento): rc=$rc35 out=$out35"
+  falhas=$((falhas + 1))
+fi
+rm -f "$STATE/pend_no_envio" "$STATE/falha_atualizar" "$STATE/pend_aberta"
+
+# 36. S8 R12: intervenção aberta e sessão trocada (A -> B). Antes de aguardar, o script reapresenta o
+# despacho à Central só para gravar a sessão vigente (--somente-existente, nunca cria) e devolve a
+# sessão vigente B no aguardar_decisao.
+rm -f "$REL" "$STATE/prompts.log" "$STATE/intervencao.log"
+touch "$STATE/pend_aberta"
+echo "sess-B" >"$STATE/sessao_exec1"
+out36=$("$RETOMAR" --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --despacho 42 --chave k-s8-vig 2>&1) && rc36=0 || rc36=$?
+if [ "$rc36" -eq 12 ] && [ "$(jq -r .acao <<<"$out36")" = "aguardar_decisao" ] && [ "$(jq -r .intervencao.sessao_observada <<<"$out36")" = "sess-B" ] &&
+  [ "$(jq -r .intervencao.sessao_atualizada <<<"$out36")" = "true" ] && grep -q -- "--somente-existente" "$STATE/intervencao.log" &&
+  grep -q -- "--sessao sess-B" "$STATE/intervencao.log" && [ ! -f "$STATE/prompts.log" ]; then
+  echo "ok   S8 R12: aguardar_decisao grava e devolve a sessão vigente da intervenção aberta"
+else
+  echo "FAIL S8 R12: rc=$rc36 out=$out36 log=$(cat "$STATE/intervencao.log" 2>/dev/null)"
+  falhas=$((falhas + 1))
+fi
+rm -f "$STATE/intervencao.log"
+out36b=$("$RETOMAR" --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-s8-semdesp 2>&1) && rc36b=0 || rc36b=$?
+if [ "$rc36b" -eq 12 ] && [ ! -f "$STATE/intervencao.log" ]; then
+  echo "ok   S8 R12: sem --despacho a espera não consulta nem cria intervenção"
+else
+  echo "FAIL S8 R12 (sem despacho): rc=$rc36b"
+  falhas=$((falhas + 1))
+fi
+rm -f "$STATE/pend_aberta"
+echo "sess-A" >"$STATE/sessao_exec1"
+
+# 37. O10 R12: a simulação (--dry-run) confere a entrega na Central em modo somente leitura e não
+# indica liberar_revisao a uma versão que a execução real recusaria.
+cat >"$REL" <<'EOF'
+# Relatório R6
+Rodada: 6
+SHA: 0bc4805
+Evidências: ok
+EOF
+touch "$STATE/entrega_incompativel_central"
+assert_case "O10 R12: dry-run com entrega recusada pela Central devolve entrega_incompativel (saída 14)" 14 entrega_valida entrega_incompativel \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --chave k-dry-v1 --dry-run
+rm -f "$STATE/entrega_incompativel_central"
+assert_case "O10 R12: dry-run com entrega aceita pela Central libera revisão (saída 0)" 0 entrega_valida liberar_revisao \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --chave k-dry-v3 --dry-run
+rm -f "$REL"
 
 if [ "$falhas" -gt 0 ]; then
   echo "FALHOU: $falhas caso(s)"
