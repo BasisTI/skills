@@ -439,6 +439,34 @@ check "S1 R12: controle — bloco textual com um SHA aceito" 0 ok \
 check "S1/O10 R12: --pr com porta padrão :443 casa a mesma PR" 0 ok \
   --arquivo "$TMP/s1_r12_bloco_ok.md" --rodada 1 --pr https://github.com:443/BasisTI/orq/pull/76 --sha f85b180
 
+# A mesma PR e versão precisam ser coerentes em todo o documento.
+for ordem in "f85b180 aabbccd" "aabbccd f85b180"; do
+  read -r a b <<<"$ordem"
+  for formato in linhas blocos misto texto; do
+    {
+      echo "# Entrega R1"
+      case "$formato" in
+        linhas|misto) printf '| PR | SHA | Versão |\n|---|---|---|\n| orq#76 | %s | 3 |\n' "$a" ;;
+        blocos|texto) printf 'PR: orq#76\nSHA: %s\nVersão: 3\n' "$a" ;;
+      esac
+      case "$formato" in
+        linhas) printf '| https://github.com.:443/BasisTI/orq/pull/76 | %s | 3 |\n' "$b" ;;
+        blocos|misto) printf 'PR: orq#76\nVersão: 3\nSHA: %s\n' "$b" ;;
+        texto) printf 'SHA: %s\n' "$b" ;;
+      esac
+      echo "Resultado: OK"
+    } >"$TMP/doc.md"
+    check "S1 R13 $formato $ordem" 1 sha_ambiguo --arquivo "$TMP/doc.md" --pr https://github.com/BasisTI/orq/pull/76 --sha f85b180
+    check "S1 R13 sem filtro $formato $ordem" 1 sha_ambiguo --arquivo "$TMP/doc.md" --sha f85b180
+    check "S1 R13 com repo $formato $ordem" 1 sha_ambiguo --arquivo "$TMP/doc.md" --repo orq --sha f85b180
+  done
+done
+printf '# Entrega R1\n| PR | SHA | Versão |\n|---|---|---|\n| orq#76 | f85b180 | 3 |\n| orq#76 | f85b1801 | 3 |\n| skills#76 | aabbccd | 3 |\n| orq#76 | aabbccd | 2 |\nResultado: OK\n' >"$TMP/doc.md"
+check "S1 R13 duplicata compatível, outra PR e outra versão" 0 ok --arquivo "$TMP/doc.md" --pr orq#76 --sha f85b180
+
+printf 'PR: skills#76\nVersão: 3\nSHA: aabbccd\n' >>"$TMP/doc.md"
+check "S1 R13 tabela alvo e bloco de outra PR" 0 ok --arquivo "$TMP/doc.md" --pr orq#76 --sha f85b180
+
 if [ "$falhas" -gt 0 ]; then
   echo "FALHOU: $falhas caso(s)"
   exit 1

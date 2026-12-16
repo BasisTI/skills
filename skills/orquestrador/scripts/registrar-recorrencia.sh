@@ -157,6 +157,10 @@ if [ "$acao" = "interromper_e_decidir" ]; then
     if [ ! -e "$pend_arquivo" ]; then
       variantes_md=$(jq -r '.avaliacao.variantes_anteriores[]? | "- " + .' <<<"$out")
       modelos_txt=$(jq -r '.avaliacao.modelos_envolvidos | join(", ")' <<<"$out")
+      # O catálogo da Central é a origem da ação e de todo o texto exibido.
+      opcoes=$(jq -er '.avaliacao.opcoes | select(length >= 2) | map(
+        "  - id: \(.id)\n    titulo: \(.titulo)\n    descricao: \(.descricao)\n    recomendada: \(.recomendada)\n    acao: \(.acao)"
+      ) | join("\n")' <<<"$out") || { echo "Central sem opções do episódio" >&2; exit 1; }
       tmp=$(mktemp "${PENDENCIAS_DIR}/.${slug}.XXXXXX.tmp")
       cat >"$tmp" <<EOF
 ---
@@ -164,15 +168,7 @@ tipo: decisao
 titulo: Recorrência da classe ${CLASSE} na PR ${repo}#${pr_num} (${ocorrencias}ª ocorrência, ciclo ${ciclo}, escalada ${esc_seq})
 autor: ${AUTOR}
 opcoes:
-  - id: 1
-    titulo: Redesenhar a invariante da classe ${CLASSE} antes de nova rodada
-    descricao: Unifica a fonte de verdade da classe e elimina todas as variantes em uma única transação/contrato; evita novas devoluções no mesmo desenho.
-    recomendada: true
-    acao: resolver_episodio
-  - id: 2
-    titulo: Aceitar limite documentado e isolar a variante residual
-    descricao: Encerra o ciclo atual registrando limite explícito no relatório e abrindo story dedicada se necessário; mantém escopo menor agora.
-    acao: resolver_episodio
+${opcoes}
 ---
 ## Contexto
 A classe de causa \`${CLASSE}\` recorreu em ${ocorrencias} rodadas distintas na PR ${pr_canonica} (US ${US}, ciclo ${ciclo}, escalada \`${esc_cod:-e${esc_seq}}\`, modelos envolvidos: ${modelos_txt:-nao_informado}).

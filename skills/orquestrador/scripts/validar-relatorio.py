@@ -80,7 +80,7 @@ COL_VER_RE = re.compile(
     r"(?i)^(?:vers[ãa]o|version)(?:\s+(?:da\s+entrega|atual|de\s+entrega))?$"
 )
 COL_ID_RE = re.compile(
-    r"(?i)^(?:reposit[oó]rio|repo|pr|mr|pull\s*request|merge\s*request|projeto|pr/mr|repo/pr)$"
+    r"(?i)^(?:reposit[oó]rio|repo|pr(?: draft)?|mr(?: draft)?|pull\s*request|merge\s*request|projeto|pr/mr|repo/pr)$"
 )
 CELULA_VERSAO_RE = re.compile(r"(?i)^v?([0-9]+)$")
 
@@ -93,10 +93,12 @@ def contem_marcador_incompleto(texto: str) -> bool:
 def canonicalizar_host(host: str) -> str:
     """S1/O10 R12: host da forja em minúsculas, sem a porta padrão (:443 ou :80)."""
     h = host.strip().lower()
-    for porta in (":443", ":80"):
-        if h.endswith(porta):
-            h = h[: -len(porta)]
-    return h
+    nome, sep, porta = h.rpartition(":")
+    if sep and porta.isdigit():
+        porta = porta.lstrip("0")
+        sufixo = "" if porta in ("443", "80") else ":" + porta
+        return nome.removesuffix(".") + sufixo
+    return h.removesuffix(".")
 
 
 NUMERO_PR_CELULA_RE = re.compile(r"^#?([0-9]+)$")
@@ -111,10 +113,10 @@ def extrair_pr_alvo(pr_spec: str) -> tuple[str, str, str, str]:
     if m:
         host = canonicalizar_host(m.group(1))
         org = m.group(2).strip("/").lower()
-        return (host, org, m.group(3).lower(), m.group(4))
+        return (host, org, m.group(3).lower(), m.group(4).lstrip("0"))
     m2 = PR_CURTA_RE.search(s)
     if m2:
-        return ("", "", m2.group(1).lower(), m2.group(2))
+        return ("", "", m2.group(1).lower(), m2.group(2).lstrip("0"))
     return ("", "", "", "")
 
 
@@ -220,10 +222,13 @@ def extrair_shas_e_versao_entrega(
     if not alvo_repo and repo_alvo:
         alvo_repo = repo_alvo.strip().lower()
 
-    encontrados_pares: list[tuple[str, int | None]] = []
+    # Uma declaração preserva a identidade até o fim da leitura, mesmo
+    # quando o chamador informou somente o repositório ou o SHA.
+    declaracoes: list[tuple[tuple[str, str, str, str], str, int | None]] = []
     versoes_fallback: list[int] = []
     versao_invalida = False
     conflito_identidade: str | None = None
+    tabela_alvo = False
     prs_textuais: list[tuple[str, str, str, str]] = []
     pr_corrente: tuple[str, str, str, str] | None = None
     ver_corrente: int | None = None
@@ -234,8 +239,8 @@ def extrair_shas_e_versao_entrega(
     cols_sha: list[int] | None = None
     cols_id: list[int] = []
     cols_ver: list[int] = []
-    # Cada linha: (id_cands, id_txt, pr_conflito_ln, shas_ln, sha_conflito_ln, vers_ln, ver_inv)
-    linhas_tabela_atual: list[tuple[list[tuple[str, str, str, str]], str, bool, list[str], bool, list[int], bool]] = []
+    # Cada linha: (id_cands, pr_conflito_ln, shas_ln, sha_conflito_ln, vers_ln, ver_inv)
+    linhas_tabela_atual: list[tuple[list[tuple[str, str, str, str]], bool, list[str], bool, list[int], bool]] = []
 
     def pr_bloco_casa_alvo(pr_cand: tuple[str, str, str, str] | None) -> bool:
         if not (alvo_repo or alvo_num):
@@ -249,89 +254,33 @@ def extrair_shas_e_versao_entrega(
         return True
 
     def finalizar_tabela() -> None:
-        nonlocal linhas_tabela_atual, versao_invalida, conflito_identidade
+        nonlocal linhas_tabela_atual, versao_invalida, conflito_identidade, tabela_alvo
         if not linhas_tabela_atual:
             return
-        if alvo_repo or alvo_num:
-            casadas: list[tuple[str, int | None]] = []
-            versoes_casadas: list[int] = []
-            alguma_linha_identificada = False
-            invalida_casada = False
-            for id_cands, id_txt, pr_conflito_ln, shas_ln, sha_conflito_ln, vers_ln, ver_inv in linhas_tabela_atual:
-                id_lower = id_txt.lower()
-                if id_cands:
-                    alguma_linha_identificada = True
-                linha_casa = False
-                if alvo_repo and alvo_num:
-                    if any(pr_casa(c, (alvo_host, alvo_org, alvo_repo, alvo_num)) for c in id_cands):
-                        linha_casa = True
-                    elif not id_cands:
-                        cand = extrair_pr_alvo(id_lower)
-                        if cand[2] or cand[3]:
-                            alguma_linha_identificada = True
-                        if pr_casa(cand, (alvo_host, alvo_org, alvo_repo, alvo_num)):
-                            linha_casa = True
-                elif alvo_repo:
-                    if any(c[2] == alvo_repo for c in id_cands) or re.search(
-                        rf"(?i)(?:^|[^a-z0-9_-]){re.escape(alvo_repo)}(?:$|[^a-z0-9_-])", id_lower
-                    ):
-                        linha_casa = True
-                        alguma_linha_identificada = True
-                if linha_casa:
-                    if pr_conflito_ln:
-                        conflito_identidade = conflito_identidade or "pr_ambigua"
-                        continue
-                    if sha_conflito_ln:
-                        conflito_identidade = conflito_identidade or "sha_ambiguo"
-                        continue
-                    for s in shas_ln:
-                        if vers_ln:
-                            for vv in vers_ln:
-                                casadas.append((s, vv))
-                        else:
-                            casadas.append((s, None))
-                    versoes_casadas.extend(vers_ln)
-                    if ver_inv:
-                        invalida_casada = True
-            if alguma_linha_identificada:
-                encontrados_pares.extend(casadas)
-                versoes_fallback.extend(versoes_casadas)
-                if invalida_casada:
-                    versao_invalida = True
-            else:
-                for _, _, pr_conflito_ln, shas_ln, sha_conflito_ln, vers_ln, ver_inv in linhas_tabela_atual:
-                    if pr_conflito_ln:
-                        conflito_identidade = conflito_identidade or "pr_ambigua"
-                        continue
-                    if sha_conflito_ln:
-                        conflito_identidade = conflito_identidade or "sha_ambiguo"
-                        continue
-                    for s in shas_ln:
-                        if vers_ln:
-                            for vv in vers_ln:
-                                encontrados_pares.append((s, vv))
-                        else:
-                            encontrados_pares.append((s, None))
-                    versoes_fallback.extend(vers_ln)
-                    if ver_inv:
-                        versao_invalida = True
-        else:
-            for _, _, pr_conflito_ln, shas_ln, sha_conflito_ln, vers_ln, ver_inv in linhas_tabela_atual:
-                if pr_conflito_ln:
-                    conflito_identidade = conflito_identidade or "pr_ambigua"
+        identificada = any(linha[0] for linha in linhas_tabela_atual)
+        for candidatos, conflito_pr, shas, conflito_sha, versoes, invalida in linhas_tabela_atual:
+            # Reunir colunas complementares (Repositório e número da PR).
+            host, org, repo, numero = (
+                next((c[i] for c in candidatos if c[i]), "") for i in range(4)
+            )
+            identidade = (host, org, repo, numero)
+            if identificada and (alvo_repo or alvo_num):
+                if conflito_pr:
+                    if any(pr_bloco_casa_alvo(c) for c in candidatos):
+                        conflito_identidade = "pr_ambigua"
                     continue
-                if sha_conflito_ln:
-                    conflito_identidade = conflito_identidade or "sha_ambiguo"
+                if not pr_bloco_casa_alvo(identidade):
                     continue
-                for s in shas_ln:
-                    if vers_ln:
-                        for vv in vers_ln:
-                            encontrados_pares.append((s, vv))
-                    else:
-                        encontrados_pares.append((s, None))
-                versoes_fallback.extend(vers_ln)
-                if ver_inv:
-                    versao_invalida = True
+                tabela_alvo |= bool(shas)
+            if conflito_pr:
+                conflito_identidade = "pr_ambigua"
+            elif conflito_sha:
+                conflito_identidade = conflito_identidade or "sha_ambiguo"
+            versao_invalida |= invalida
+            versoes_fallback.extend(versoes)
+            for sha in shas:
+                for versao in versoes or [None]:
+                    declaracoes.append((identidade, sha, versao))
         linhas_tabela_atual = []
 
     for ln in linhas:
@@ -396,7 +345,7 @@ def extrair_shas_e_versao_entrega(
                     m_num = NUMERO_PR_CELULA_RE.fullmatch(cel_id)
                     if m_num:
                         # S1 R12: número isolado ("#77" ou "77") numa coluna de PR é identidade comparável.
-                        id_cands.append(("", "", "", m_num.group(1)))
+                        id_cands.append(("", "", "", m_num.group(1).lstrip("0")))
                         continue
                     cand_cel = extrair_pr_alvo(cel_id)
                     if cand_cel[2] or cand_cel[3]:
@@ -418,8 +367,7 @@ def extrair_shas_e_versao_entrega(
                 if pr_conflito_ln:
                     break
             sha_conflito_ln = shas_conflitam(shas_ln)
-            id_txt = " ".join(celulas[i] for i in cols_id if i < len(celulas))
-            linhas_tabela_atual.append((id_cands, id_txt, pr_conflito_ln, shas_ln, sha_conflito_ln, vers_ln, ver_inv))
+            linhas_tabela_atual.append((id_cands, pr_conflito_ln, shas_ln, sha_conflito_ln, vers_ln, ver_inv))
             continue
         else:
             if cols_sha is not None:
@@ -451,12 +399,12 @@ def extrair_shas_e_versao_entrega(
                         versoes_bloco.append(v_int)
                         versoes_fallback.append(v_int)
                         if ultimo_idx_bloco >= 0:
-                            s_ant, v_ant = encontrados_pares[ultimo_idx_bloco]
+                            identidade, s_ant, v_ant = declaracoes[ultimo_idx_bloco]
                             if v_ant is None:
-                                encontrados_pares[ultimo_idx_bloco] = (s_ant, v_int)
+                                declaracoes[ultimo_idx_bloco] = (identidade, s_ant, v_int)
                             elif v_ant != v_int:
                                 # S1 R9: registra o conflito no bloco textual (independente da ordem 1/3 ou 3/1)!
-                                encontrados_pares.append((s_ant, v_int))
+                                declaracoes.append((identidade, s_ant, v_int))
                 elif pr_bloco_casa_alvo(pr_corrente):
                     versao_invalida = True
             elif pr_bloco_casa_alvo(pr_corrente):
@@ -476,10 +424,10 @@ def extrair_shas_e_versao_entrega(
                     sha_val = m.group(1).lower()
                     if len(set(versoes_bloco)) > 1:
                         for vb in sorted(set(versoes_bloco)):
-                            encontrados_pares.append((sha_val, vb))
+                            declaracoes.append((pr_corrente or alvo_tuple, sha_val, vb))
                     else:
-                        encontrados_pares.append((sha_val, ver_corrente))
-                    ultimo_idx_bloco = len(encontrados_pares) - 1
+                        declaracoes.append((pr_corrente or alvo_tuple, sha_val, ver_corrente))
+                    ultimo_idx_bloco = len(declaracoes) - 1
 
     if cols_sha is not None:
         finalizar_tabela()
@@ -487,7 +435,7 @@ def extrair_shas_e_versao_entrega(
     # S1 R6/R7/R8: se o relatório textual declara explicitamente PR(s) e --pr/--repo alvo foi informado,
     # mas NENHUMA das PRs declaradas corresponde ao alvo (incluindo host/org/repo/num), rejeita por pr_divergente!
     pr_textual_divergente = False
-    if prs_textuais and (alvo_repo or alvo_num):
+    if prs_textuais and not tabela_alvo and (alvo_repo or alvo_num):
         if alvo_repo and alvo_num:
             if not any(pr_casa(c, (alvo_host, alvo_org, alvo_repo, alvo_num)) for c in prs_textuais):
                 pr_textual_divergente = True
@@ -495,20 +443,24 @@ def extrair_shas_e_versao_entrega(
             if not any(c[2] == alvo_repo for c in prs_textuais):
                 pr_textual_divergente = True
 
-    # S1 R12: com PR/repositório alvo, um SHA declarado sem versão (tabela sem coluna de versão ou bloco
-    # textual sem "Versão:") que contradiz outro SHA da mesma PR, em qualquer fonte e ordem, é ambíguo.
-    # Linhas versionadas distintas (v1 e v2 em linhas próprias) continuam sendo histórico válido.
-    if (alvo_repo or alvo_num) and not conflito_identidade:
-        sem_versao = [sv for sv, vv in encontrados_pares if vv is None]
-        com_versao = [sv for sv, vv in encontrados_pares if vv is not None]
-        if shas_conflitam(sem_versao):
-            conflito_identidade = "sha_ambiguo"
-        elif sem_versao and com_versao:
-            for sv in sem_versao:
-                if all(shas_conflitam([sv, w]) for w in com_versao):
-                    conflito_identidade = "sha_ambiguo"
-                    break
+    # Conferir todas as declarações da mesma PR antes de selecionar o SHA esperado.
+    # Uma versão depois do SHA já foi associada ao par, inclusive no texto.
+    por_versao: dict[int | None, list[tuple[tuple[str, str, str, str], str]]] = {}
+    for identidade, sha, versao in declaracoes:
+        grupo = por_versao.setdefault(versao, [])
+        for outra, anterior in grupo:
+            if not prs_conflitam(identidade, outra) and shas_conflitam([sha, anterior]):
+                conflito_identidade = conflito_identidade or "sha_ambiguo"
+                break
+        grupo.append((identidade, sha))
 
+    # Sem versão, o SHA precisa concordar com alguma entrega da mesma PR.
+    for identidade, sha in por_versao.get(None, []):
+        versionados = [s for outra, s, v in declaracoes if v is not None and not prs_conflitam(identidade, outra)]
+        if versionados and not sha_match(sha, versionados):
+            conflito_identidade = conflito_identidade or "sha_ambiguo"
+
+    encontrados_pares = [(sha, versao) for _, sha, versao in declaracoes]
     versao_final = versoes_fallback[0] if versoes_fallback else None
     return (encontrados_pares, versao_final, pr_textual_divergente, versao_invalida, conflito_identidade)
 

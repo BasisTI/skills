@@ -186,9 +186,13 @@ fi
 if [ "$1" = "us" ] && [ "$2" = "retomada" ] && [ "$3" = "intervencao" ]; then
   printf '%s\n' "$*" >>"$TEST_STATE/intervencao.log"
   if printf '%s\n' "$*" | grep -q -- "--somente-existente"; then
+    if [ -f "$TEST_STATE/sem_par" ]; then
+      echo '{"despacho_id":42,"us":"orq/143","rodada":6,"pendencia_chave":"orq/143#P1","estado":"aberta","vigente":true,"pane_id":"w1:p31","sessao_abertura":"sess-A"}'
+      exit 0
+    fi
     # S8 R12: consulta sem criar; devolve a sessão vigente recebida como gravada no vínculo.
     sess=$(printf '%s\n' "$@" | awk 'p { print; exit } $0 == "--sessao" { p = 1 }')
-    printf '{"despacho_id":42,"us":"orq/143","rodada":6,"pendencia_chave":"orq/143#P1","estado":"aberta","ja_existe":true,"vigente":true,"sessao_observada":"%s","sessao_abertura":"sess-A","sessao_atualizada":true}\n' "$sess"
+    printf '{"despacho_id":42,"us":"orq/143","rodada":6,"pendencia_chave":"orq/143#P1","estado":"aberta","ja_existe":true,"vigente":true,"pane_id":"w1:p31","sessao_observada":"%s","sessao_abertura":"sess-A","sessao_atualizada":true}\n' "$sess"
     exit 0
   fi
   if [ -f "$TEST_STATE/falha_intervencao_central" ]; then
@@ -711,6 +715,16 @@ else
   echo "FAIL S8 R12: rc=$rc36 out=$out36 log=$(cat "$STATE/intervencao.log" 2>/dev/null)"
   falhas=$((falhas + 1))
 fi
+touch "$STATE/sem_par"
+echo "w1:p32" >"$STATE/pane_exec1"
+out13=$("$RETOMAR" --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --despacho 42 --chave k-s8-muda) && rc13=0 || rc13=$?
+if [ "$rc13" -eq 12 ] && jq -e '.sessao_vigente == null and .intervencao.sessao_abertura == "sess-A" and .intervencao.pane_id == "w1:p31"' <<<"$out13" && [ ! -f "$STATE/prompts.log" ]; then
+  echo "ok   S8 R13: sessão de outro pane não é vigente"
+else
+  echo "FAIL S8 R13: $out13"
+  falhas=$((falhas + 1))
+fi
+rm -f "$STATE/sem_par" "$STATE/pane_exec1"
 rm -f "$STATE/intervencao.log"
 out36b=$("$RETOMAR" --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-s8-semdesp 2>&1) && rc36b=0 || rc36b=$?
 if [ "$rc36b" -eq 12 ] && [ ! -f "$STATE/intervencao.log" ]; then

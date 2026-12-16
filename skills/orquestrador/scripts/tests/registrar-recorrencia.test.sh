@@ -49,7 +49,7 @@ if [ "$1" = "us" ] && [ "$2" = "achado" ]; then
   acao="corrigir_caso"
   [ "$n" -eq 2 ] && acao="corrigir_classe_com_matriz"
   [ "$n" -ge 3 ] && acao="interromper_e_decidir"
-  printf '{"achado":{"rodada":%d,"ciclo":1,"pr_url":"%s","classe_causa":"aceite_indevido_ci"},"avaliacao":{"pr_url":"%s","ocorrencias_rodadas":%d,"acao":"%s","variantes_anteriores":["r1: checks homonimos","r3: resposta parcial","r5: reinicio"],"modelos_envolvidos":["gemini-4-neon-medium","claude-opus-5-5"],"decisao_unica":{"sequencia":%d,"escalada_codigo":"esc-orq-143-c1-abc123-aceite_indevido_ci-e%d"}}}\n' "$n" "$pr_norm" "$pr_norm" "$n" "$acao" "$seq" "$seq"
+  printf '{"achado":{"rodada":%d,"ciclo":1,"pr_url":"%s","classe_causa":"aceite_indevido_ci"},"avaliacao":{"opcoes":[{"id":1,"titulo":"Redesenhar agora","descricao":"Redesenhar agora.","acao":"resolver_episodio","recomendada":true},{"id":2,"titulo":"Adiar a decisão","descricao":"Avaliar depois.","acao":"adiar","recomendada":false}],"pr_url":"%s","ocorrencias_rodadas":%d,"acao":"%s","variantes_anteriores":["r1: checks homonimos","r3: resposta parcial","r5: reinicio"],"modelos_envolvidos":["gemini-4-neon-medium","claude-opus-5-5"],"decisao_unica":{"sequencia":%d,"escalada_codigo":"esc-orq-143-c1-abc123-aceite_indevido_ci-e%d"}}}\n' "$n" "$pr_norm" "$pr_norm" "$n" "$acao" "$seq" "$seq"
   exit 0
 fi
 exit 1
@@ -79,7 +79,7 @@ fi
 # 3ª ocorrência -> interromper_e_decidir + cria arquivo único de pendência Markdown completa
 out3=$("$SCRIPT" --us orq/143 --rodada 5 --pr https://github.com/BasisTI/orq/pull/76 --classe aceite_indevido_ci --severidade bloqueante --variante "reinicio" --falso-aceite --pendencias-dir "$PEND_DIR")
 arq=$(jq -r '.pendencia_arquivo' <<<"$out3")
-if [ "$(jq -r '.sinal' <<<"$out3")" = "interromper_e_decidir" ] && [ -f "$arq" ] && grep -q "## Contexto" "$arq" && grep -q "## Recomendação" "$arq" && grep -q "## Evidências" "$arq"; then
+if [ "$(jq -r '.sinal' <<<"$out3")" = "interromper_e_decidir" ] && [ -f "$arq" ] && grep -q "## Contexto" "$arq" && grep -q "## Recomendação" "$arq" && grep -q "## Evidências" "$arq" && grep -q "descricao: Avaliar depois." "$arq" && grep -q "acao: adiar" "$arq"; then
   echo "ok   3ª ocorrência -> interromper_e_decidir e cria pendência Markdown completa"
 else
   echo "FAIL 3ª ocorrência: $out3"

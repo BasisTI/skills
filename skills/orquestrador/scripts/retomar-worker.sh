@@ -276,7 +276,31 @@ case "$cod" in
   *) st=falhou ;;
 esac
 
+atualizar_observacao() {
+  local vig_args vig_rc vig_out
+  # Se a pendência aberta é a intervenção deste despacho, reapresenta o despacho à Central só
+  # para gravar a sessão vigente (nunca cria intervenção nova) antes de esperar. A Central atualiza o
+  # vínculo e o texto da pendência; a sessão da abertura fica como evidência histórica.
+  int_vig_json='{}'
+  if [ "$DRY_RUN" -eq 0 ] && [[ "$DESPACHO" =~ ^[0-9]+$ ]] && [ "$DESPACHO" -gt 0 ]; then
+    vig_args=(us retomada intervencao --despacho "$DESPACHO" --somente-existente --us "$US" --rodada "$RODADA" --output json)
+    [ -n "$RESERVA" ] && vig_args+=(--reserva "$RESERVA")
+    [ -n "$pane_obs" ] && vig_args+=(--pane "$pane_obs")
+    [ -n "$sessao_obs" ] && vig_args+=(--sessao "$sessao_obs")
+    [ -n "$RELATORIO" ] && vig_args+=(--relatorio "$RELATORIO")
+    [ -n "$SHA" ] && vig_args+=(--sha "$SHA")
+    vig_rc=0
+    vig_out=$(orq "${vig_args[@]}" 2>&1) || vig_rc=$?
+    if [ "$vig_rc" -eq 0 ] && jq -e 'type == "object"' >/dev/null 2>&1 <<<"$vig_out"; then
+      int_vig_json=$(jq -c '{pendencia_chave, pane_id, estado, sessao_observada, sessao_abertura, sessao_atualizada, vigente}' <<<"$vig_out" 2>/dev/null || echo '{}')
+    else
+      int_vig_json=$(jq -cn --arg erro "$vig_out" --argjson rc "$vig_rc" '{erro: $erro, rc: $rc}')
+    fi
+  fi
+}
+
 if [ "$st" = "working" ]; then
+  atualizar_observacao
   emitir trabalhando aguardar "agente $AGENTE está working; acompanhar sem reenviar prompt" \
     --arg agente "$AGENTE" --arg us "$US" --arg pane "$pane_obs" --arg relatorio_motivo "$rel_motivo"
   exit 10
@@ -286,6 +310,7 @@ fi
 # registra impedimento na Central (se não dry-run) e recusa envio!
 if [ -n "$PANE" ] && [ "$st" != "sumiu" ] && [ "$st" != "falhou" ]; then
   if [ -z "$pane_obs" ] || [ "$pane_obs" != "$PANE" ]; then
+    atualizar_observacao
     if [ "$DRY_RUN" -eq 0 ]; then
       imp_args=(us retomada solicitar "$US" --chave "$CHAVE" --rodada "$RODADA" --modo "$MODO" --motivo "pane_divergente_herdr" --status-pane falhou --pane "${pane_obs:-$PANE}" --max-tentativas "$MAX_TENTATIVAS" --output json)
       [ -n "$RESERVA" ] && imp_args+=(--reserva "$RESERVA")
@@ -306,10 +331,12 @@ if [ "$st" = "idle" ] || [ "$st" = "done" ]; then
   f_rc=0
   f_out=$("$WORKERS" filhos "$AGENTE" 2>/dev/null) || f_rc=$?
   if [ "$f_rc" -eq 10 ]; then
+    atualizar_observacao
     emitir background_ativo aguardar "agente $AGENTE ($st) tem processo em segundo plano; acompanhar sem reenviar prompt" \
       --arg agente "$AGENTE" --arg us "$US" --arg relatorio_motivo "$rel_motivo" --argjson filhos "$(jq -c '.filhos // []' <<<"$f_out")"
     exit 11
   elif [ "$f_rc" -ne 0 ]; then
+    atualizar_observacao
     if [ "$DRY_RUN" -eq 0 ]; then
       imp_args=(us retomada solicitar "$US" --chave "$CHAVE" --rodada "$RODADA" --modo "$MODO" --motivo "observacao_filhos_incerta" --status-pane falhou --max-tentativas "$MAX_TENTATIVAS" --output json)
       [ -n "$RESERVA" ] && imp_args+=(--reserva "$RESERVA")
@@ -326,27 +353,12 @@ fi
 # 4. Espera por decisão humana (pendência aberta na Central)
 tem_pend=$(tem_pendencia_aberta)
 if [ "$tem_pend" -gt 0 ]; then
-  # S8 R12: se a pendência aberta é a intervenção deste despacho, reapresenta o despacho à Central só
-  # para gravar a sessão vigente (nunca cria intervenção nova) antes de esperar. A Central atualiza o
-  # vínculo e o texto da pendência; a sessão da abertura fica como evidência histórica.
-  int_vig_json='{}'
-  if [ "$DRY_RUN" -eq 0 ] && [[ "$DESPACHO" =~ ^[0-9]+$ ]] && [ "$DESPACHO" -gt 0 ]; then
-    vig_args=(us retomada intervencao --despacho "$DESPACHO" --somente-existente --us "$US" --rodada "$RODADA" --output json)
-    [ -n "$RESERVA" ] && vig_args+=(--reserva "$RESERVA")
-    [ -n "$pane_alvo" ] && vig_args+=(--pane "$pane_alvo")
-    [ -n "$sessao_alvo" ] && vig_args+=(--sessao "$sessao_alvo")
-    [ -n "$RELATORIO" ] && vig_args+=(--relatorio "$RELATORIO")
-    [ -n "$SHA" ] && vig_args+=(--sha "$SHA")
-    vig_rc=0
-    vig_out=$(orq "${vig_args[@]}" 2>&1) || vig_rc=$?
-    if [ "$vig_rc" -eq 0 ] && jq -e 'type == "object"' >/dev/null 2>&1 <<<"$vig_out"; then
-      int_vig_json=$(jq -c '{pendencia_chave, estado, sessao_observada, sessao_abertura, sessao_atualizada, vigente}' <<<"$vig_out" 2>/dev/null || echo '{}')
-    else
-      int_vig_json=$(jq -cn --arg erro "$vig_out" --argjson rc "$vig_rc" '{erro: $erro, rc: $rc}')
-    fi
-  fi
+  atualizar_observacao
+  sessao_vigente=$(jq -c --arg pane "$pane_obs" --arg sessao "$sessao_obs" '
+    if .vigente and .estado == "aberta" and .pane_id == $pane and $pane != "" and
+       .sessao_observada == $sessao and $sessao != "" then $sessao else null end' <<<"$int_vig_json")
   emitir espera_decisao aguardar_decisao "US $US possui $tem_pend pendência(s) humana(s) aberta(s)" \
-    --arg agente "$AGENTE" --arg us "$US" --argjson pendencias_abertas "$tem_pend" --arg sessao_vigente "$sessao_alvo" --argjson intervencao "$int_vig_json"
+    --arg agente "$AGENTE" --arg us "$US" --argjson pendencias_abertas "$tem_pend" --argjson sessao_vigente "$sessao_vigente" --argjson intervencao "$int_vig_json"
   exit 12
 fi
 
@@ -356,9 +368,7 @@ fi
 # - Com --reconciliar-anterior: usa --somente-reconciliar (persiste reconciliação da tentativa anterior
 #   pelo titular, respeitando limite e decisão, SEM abrir nova tentativa nem gastar orçamento!).
 # - Sem --reconciliar-anterior: usa --dry-run (somente leitura).
-# - Quando a Central permitiria novo envio, exige --pendencias-dir, grava arquivo Markdown completo
-#   (com as 5 seções exigidas por `orq pend importar`), importa de fato na Central e só então emite
-#   `intervencao_humana_sessao` (saída 12) com `pendencia_chave` e `pendencia_arquivo`!
+# - Quando caberia novo envio, registra a intervenção diretamente pelo ID do despacho.
 if [ "$DRY_RUN" -eq 0 ]; then
   transporte_ok=0
   "$WORKERS" suporta-sessao >/dev/null 2>&1 && transporte_ok=1 || transporte_ok=0
@@ -423,7 +433,7 @@ if [ "$DRY_RUN" -eq 0 ]; then
     fi
     int_args=(us retomada intervencao --despacho "$DESPACHO" --motivo "$motivo_p2" --us "$US" --rodada "$RODADA" --output json)
     [ -n "$RESERVA" ] && int_args+=(--reserva "$RESERVA")
-    [ -n "$pane_alvo" ] && int_args+=(--pane "$pane_alvo")
+    [ -n "$pane_obs" ] && int_args+=(--pane "$pane_obs")
     [ -n "$sessao_alvo" ] && int_args+=(--sessao "$sessao_alvo")
     [ -n "$CHAVE" ] && int_args+=(--chave "$CHAVE")
     [ -n "$RELATORIO" ] && int_args+=(--relatorio "$RELATORIO")
