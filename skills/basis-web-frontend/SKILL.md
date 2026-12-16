@@ -13,7 +13,8 @@ description: >-
   citizen-facing forms. Activate for new screens, templates and fragments,
   table/listing work, form layout, error pages, loading/wait indicators, alerts and flash
   messages, theme/branding/colour choices, accessibility
-  and contrast questions, or the Tailwind/DaisyUI build.
+  and contrast questions, the Tailwind/DaisyUI build, or the HTML body of an e-mail the
+  application sends (table layout, inline style, the same palette).
 ---
 
 # Basis Web Frontend
@@ -282,13 +283,22 @@ Ver [`references/paginas-de-erro.md`](references/paginas-de-erro.md) — `error.
 - Depois de qualquer manipulação de DOM feita por JS (List.js, por exemplo), chamar `htmx.process(elemento)`
 - Com Spring Security, o token CSRF precisa acompanhar as requisições HTMX (meta tag + `hx-headers`, ou `hx-vals`) — POST de HTMX falhando com 403 é quase sempre isso
 
-## 9. Estrutura de arquivos
+## 9. E-mail
+
+- **Todo e-mail em HTML usa a moldura de [`references/email-modelo.html`](references/email-modelo.html)**: fundo `#EDF1F5`, cartão branco de até 600px, logo sobre branco, faixa laranja de 4px, Carlito e rodapé de mensagem automática. É a mesma do tema `basis` do Keycloak
+- **Tabela e style inline, nada de Tailwind, DaisyUI, HTMX ou JS**: o Outlook desenha com o motor do Word, e o Gmail às vezes descarta o `<style>`. Cores do tema escritas em hexadecimal, imagens por URL absoluta em `images.basis.com.br`
+- **Um botão por e-mail**, com o endereço por extenso logo abaixo; assunto com `[SISTEMA]`; versão em texto puro junto (`multipart/alternative`)
+
+Ver [`references/emails.md`](references/emails.md) — por que não é o HTML da tela, cores e contrastes, componentes, Thymeleaf no Spring e teste no Mailpit do staging.
+
+## 10. Estrutura de arquivos
 
 ```
 src/main/resources/templates/
 ├── layout.html                  # fragmento layout(content, activeMenu)
 ├── error.html                   # página de erro genérica
 ├── error/entity-not-found.html  # erros específicos
+├── email/<mensagem>.html        # corpo de e-mail (moldura de email-modelo.html, sem o layout)
 └── <area>/
     ├── <pagina>.html            # página completa (usa o layout)
     └── <algo>-fragment.html     # fragmento HTMX (sem layout)
@@ -306,6 +316,7 @@ src/main/resources/templates/
 - [`references/formularios.md`](references/formularios.md) — campo padrão, grid responsivo, erros de validação, upload, formulário em modal
 - [`references/i18n.md`](references/i18n.md) — convenção de nome de chave, texto em atributo, os quatro comportamentos de inlining em `<script>` medidos, `spring.messages`, `MessageFormat`, checklist
 - [`references/paginas-de-erro.md`](references/paginas-de-erro.md) — `error.html`, `@ExceptionHandler` com traceId, erros de HTMX
+- [`references/emails.md`](references/emails.md) e [`references/email-modelo.html`](references/email-modelo.html) — corpo de e-mail em HTML: moldura de 600px em tabela, componentes (dados, tabela em colunas, botão, passos, avisos), cores medidas, Thymeleaf no Spring, texto puro e teste no Mailpit; capturas em [`references/assets/email/`](references/assets/email/)
 - [`references/frontend-build.md`](references/frontend-build.md) — `input.css`, `package.json`, `frontend-maven-plugin`, `.gitignore`, watch mode
 - [`references/tema-interno.md`](references/tema-interno.md) — identidade dos sistemas internos: tema DaisyUI `basis-interno`, fontes servidas pelo app, contrastes medidos, os textos que o DaisyUI esmaece e o teste que os vigia, menu lateral navy, espera de tela nas ações lentas
 - [`references/tema-publico.md`](references/tema-publico.md) — identidade das apps públicas: tema DaisyUI `basis-publico`, paleta do site institucional, contrastes medidos, layout sem sidebar, indicador de espera

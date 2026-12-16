@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<!--/*
+  Modelo de e-mail Basis (identidade basis-interno). Regras em emails.md.
+  Template Thymeleaf natural: aberto direto no navegador, mostra todos os componentes com o
+  texto de exemplo. Copie a moldura inteira e apague os componentes que o e-mail não usa.
+  Tudo em tabela e style inline: o Outlook (motor do Word) ignora flex, grid e max-width, e o
+  Gmail às vezes descarta o <style>. O <style> abaixo só ajusta o respiro no celular.
+  Os comentários usam a forma de parser do Thymeleaf (barra e asterisco logo depois da
+  abertura), que ele remove no envio; o comentário HTML comum iria junto no e-mail.
+*/-->
+<html lang="pt-BR" xmlns:th="http://www.thymeleaf.org">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta name="supported-color-schemes" content="light">
+<title th:text="${assunto}">[SISTEMA] Assunto da mensagem</title>
+<style>
+  @media only screen and (max-width: 600px) {
+    /* !important: só ele supera o padding que está no style inline */
+    .externo { padding: 12px 8px !important; }
+    .cabecalho { padding: 16px !important; }
+    .conteudo { padding: 24px 16px !important; }
+    .colunas th { padding: 8px 6px !important; font-size: 11px !important; letter-spacing: 0 !important; }
+    .colunas td { padding: 8px 6px !important; font-size: 14px !important; }
+  }
+</style>
+</head>
+<body style="margin:0;padding:0;background-color:#EDF1F5;">
+
+<!--/* Pré-cabeçalho: a linha que o cliente mostra ao lado do assunto, na lista de mensagens */-->
+<div style="display:none;max-height:0;overflow:hidden;mso-hide:all;font-size:1px;line-height:1px;color:#EDF1F5;" th:text="${resumo}">Resumo de uma linha que aparece na caixa de entrada.</div>
+
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#EDF1F5;">
+  <tr>
+    <td align="center" class="externo" style="padding:24px 16px;">
+      <!--[if mso]><table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;margin:0 auto;background-color:#FFFFFF;border:1px solid #D3DAE2;border-radius:8px;border-collapse:separate;overflow:hidden;">
+
+        <!--/* Cabeçalho: logo completo sobre branco + faixa laranja da marca */-->
+        <tr>
+          <td align="left" class="cabecalho" style="padding:20px 32px;background-color:#FFFFFF;">
+            <img src="https://images.basis.com.br/logos-basis/logo_basis_2021_200x88.png" width="120" height="53" alt="Basis" style="display:block;border:0;outline:none;text-decoration:none;">
+          </td>
+        </tr>
+        <tr>
+          <td height="4" style="height:4px;line-height:4px;font-size:0;background-color:#F68B1F;">&nbsp;</td>
+        </tr>
+
+        <!--/* Conteúdo */-->
+        <tr>
+          <td class="conteudo" style="padding:32px;font-family:Carlito,Calibri,'Segoe UI',Arial,sans-serif;font-size:16px;line-height:1.5;color:#1B2A38;">
+
+            <!--/* Sobretítulo (sistema · assunto) e título */-->
+            <p style="margin:0 0 4px;font-size:13px;font-weight:bold;letter-spacing:.06em;text-transform:uppercase;color:#5A6775;" th:text="${sistema}">SGO · Admissão</p>
+            <h1 style="margin:0 0 16px;font-family:'Inter Tight',Carlito,Calibri,'Segoe UI',Arial,sans-serif;font-size:22px;line-height:1.3;font-weight:bold;color:#071A2E;">Título da mensagem, <span th:text="${nome}">Maria</span></h1>
+
+            <p style="margin:0 0 16px;">Parágrafo de abertura: o que aconteceu e o que a pessoa precisa fazer, em uma ou duas frases. <a href="https://www.basis.com.br/" style="color:#0A2E5C;font-weight:bold;text-decoration:underline;">Link no texto</a> é navy, em negrito e sublinhado.</p>
+
+            <!--/* Tabela de dados: rótulo à esquerda, valor à direita. Credencial em fonte mono. */-->
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 24px;border:1px solid #D3DAE2;border-radius:6px;border-collapse:separate;font-size:15px;">
+              <tr>
+                <td width="36%" style="padding:10px 12px;border-bottom:1px solid #D3DAE2;font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:#5A6775;">Login</td>
+                <td style="padding:10px 12px;border-bottom:1px solid #D3DAE2;font-family:Consolas,Menlo,'Courier New',monospace;font-weight:bold;" th:text="${login}">maria.silva</td>
+              </tr>
+              <tr>
+                <td width="36%" style="padding:10px 12px;font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:#5A6775;">Prazo</td>
+                <td style="padding:10px 12px;font-weight:bold;" th:text="${#temporals.format(prazo, 'dd/MM/yyyy')}">20/12/2026</td>
+              </tr>
+            </table>
+
+            <!--/* Tabela em colunas: até 4 colunas, para caber em 375px. Número à direita, status em texto na cor do papel,
+                 total em negrito com borda acima. Mais linhas ou colunas que isso vão em anexo ou em link para a tela. */-->
+            <table class="colunas" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 24px;border:1px solid #D3DAE2;border-radius:6px;border-collapse:separate;font-size:15px;">
+              <thead>
+                <tr>
+                  <th align="left" style="padding:8px 12px;background-color:#EDF1F5;border-bottom:1px solid #D3DAE2;border-radius:6px 0 0 0;font-size:13px;font-weight:bold;text-transform:uppercase;letter-spacing:.04em;color:#5A6775;">Documento</th>
+                  <th align="left" style="padding:8px 12px;background-color:#EDF1F5;border-bottom:1px solid #D3DAE2;font-size:13px;font-weight:bold;text-transform:uppercase;letter-spacing:.04em;color:#5A6775;">Situação</th>
+                  <th align="right" style="padding:8px 12px;background-color:#EDF1F5;border-bottom:1px solid #D3DAE2;border-radius:0 6px 0 0;font-size:13px;font-weight:bold;text-transform:uppercase;letter-spacing:.04em;color:#5A6775;">Páginas</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr th:each="doc : ${documentos}">
+                  <td style="padding:10px 12px;border-bottom:1px solid #D3DAE2;" th:text="${doc.nome}">RG</td>
+                  <td style="padding:10px 12px;border-bottom:1px solid #D3DAE2;font-weight:bold;color:#137547;" th:text="${doc.situacao}">Recebido</td>
+                  <td align="right" style="padding:10px 12px;border-bottom:1px solid #D3DAE2;" th:text="${doc.paginas}">2</td>
+                </tr>
+                <tr th:remove="all">
+                  <td style="padding:10px 12px;border-bottom:1px solid #D3DAE2;">Comprovante de residência</td>
+                  <td style="padding:10px 12px;border-bottom:1px solid #D3DAE2;font-weight:bold;color:#8F5A00;">Pendente</td>
+                  <td align="right" style="padding:10px 12px;border-bottom:1px solid #D3DAE2;">—</td>
+                </tr>
+                <tr>
+                  <td colspan="2" style="padding:10px 12px;font-weight:bold;">Total</td>
+                  <td align="right" style="padding:10px 12px;font-weight:bold;" th:text="${totalPaginas}">2</td>
+                </tr>
+              </tbody>
+            </table>
+
+            <!--/* Botão: um por e-mail, a ação principal. Tabela + <a> com padding: clica em toda a área, inclusive no Outlook. */-->
+            <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 8px;">
+              <tr>
+                <td style="background-color:#0A2E5C;border-radius:6px;">
+                  <a th:href="${link}" href="https://www.basis.com.br/" style="display:inline-block;padding:12px 24px;font-family:Carlito,Calibri,'Segoe UI',Arial,sans-serif;font-size:16px;font-weight:bold;line-height:1.2;color:#FFFFFF;text-decoration:none;border-radius:6px;">Acessar o SGO</a>
+                </td>
+              </tr>
+            </table>
+            <!--/* Endereço por extenso: quem não consegue clicar (botão bloqueado, leitor de texto) copia daqui */-->
+            <p style="margin:0 0 24px;font-size:13px;color:#5A6775;word-break:break-all;">Se o botão não abrir, copie este endereço: <a th:href="${link}" th:text="${link}" href="https://www.basis.com.br/" style="color:#0A2E5C;">https://www.basis.com.br/</a></p>
+
+            <!--/* Seção: subtítulo */-->
+            <h2 style="margin:0 0 8px;font-family:'Inter Tight',Carlito,Calibri,'Segoe UI',Arial,sans-serif;font-size:17px;line-height:1.3;font-weight:bold;color:#071A2E;">O que fazer agora</h2>
+
+            <!--/* Passos numerados */-->
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 16px;">
+              <tr>
+                <td width="36" valign="top" style="padding:4px 0;">
+                  <div style="width:24px;height:24px;line-height:24px;border-radius:12px;background-color:#0A2E5C;color:#FFFFFF;text-align:center;font-size:13px;font-weight:bold;">1</div>
+                </td>
+                <td style="padding:4px 0 12px;"><b>Entre no sistema</b><br><span style="font-size:15px;color:#5A6775;">Use o login acima e troque a senha no primeiro acesso.</span></td>
+              </tr>
+              <tr>
+                <td width="36" valign="top" style="padding:4px 0;">
+                  <div style="width:24px;height:24px;line-height:24px;border-radius:12px;background-color:#0A2E5C;color:#FFFFFF;text-align:center;font-size:13px;font-weight:bold;">2</div>
+                </td>
+                <td style="padding:4px 0 12px;"><b>Anexe os documentos</b><br><span style="font-size:15px;color:#5A6775;">Um documento por arquivo, em PDF.</span></td>
+              </tr>
+            </table>
+
+            <!--/* Avisos: borda lateral e título na cor do papel; o texto continua na cor do corpo.
+                 Mesmos papéis e cores de info, success, warning e error do tema; fundo é um tom claro medido. */-->
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 12px;">
+              <tr><td style="background-color:#E7F2F8;border-left:4px solid #0A6E9E;border-radius:6px;padding:12px 16px;font-size:15px;"><b style="color:#0A6E9E;">Informação:</b> contexto que ajuda, mas não exige ação.</td></tr>
+            </table>
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 12px;">
+              <tr><td style="background-color:#E8F4EE;border-left:4px solid #137547;border-radius:6px;padding:12px 16px;font-size:15px;"><b style="color:#137547;">Concluído:</b> o que já foi feito com sucesso.</td></tr>
+            </table>
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 12px;">
+              <tr><td style="background-color:#FBF3E4;border-left:4px solid #8F5A00;border-radius:6px;padding:12px 16px;font-size:15px;"><b style="color:#8F5A00;">Atenção:</b> prazo, condição ou risco que a pessoa precisa saber.</td></tr>
+            </table>
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 24px;">
+              <tr><td style="background-color:#FBEAE9;border-left:4px solid #B3261E;border-radius:6px;padding:12px 16px;font-size:15px;"><b style="color:#B3261E;">Erro:</b> o que falhou e o que fazer a respeito.</td></tr>
+            </table>
+
+            <!--/* Fecho: a quem recorrer */-->
+            <p style="margin:0;font-size:15px;">Dúvidas: <a href="mailto:suporte@basis.com.br" style="color:#0A2E5C;font-weight:bold;text-decoration:underline;">suporte@basis.com.br</a>.</p>
+
+          </td>
+        </tr>
+      </table>
+
+      <!--/* Rodapé, fora do cartão */-->
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;margin:0 auto;">
+        <tr>
+          <td align="center" style="padding:16px 32px 0;font-family:Carlito,Calibri,'Segoe UI',Arial,sans-serif;font-size:13px;line-height:1.5;color:#5A6775;">
+            Mensagem automática do <span th:text="${nomeSistema}">SGO</span>. Não responda a este e-mail.<br>
+            Basis Tecnologia da Informação S.A.
+          </td>
+        </tr>
+      </table>
+      <!--[if mso]></td></tr></table><![endif]-->
+    </td>
+  </tr>
+</table>
+</body>
+</html>
