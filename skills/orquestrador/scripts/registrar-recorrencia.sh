@@ -168,9 +168,11 @@ opcoes:
     titulo: Redesenhar a invariante da classe ${CLASSE} antes de nova rodada
     descricao: Unifica a fonte de verdade da classe e elimina todas as variantes em uma única transação/contrato; evita novas devoluções no mesmo desenho.
     recomendada: true
+    acao: resolver_episodio
   - id: 2
     titulo: Aceitar limite documentado e isolar a variante residual
     descricao: Encerra o ciclo atual registrando limite explícito no relatório e abrindo story dedicada se necessário; mantém escopo menor agora.
+    acao: resolver_episodio
 ---
 ## Contexto
 A classe de causa \`${CLASSE}\` recorreu em ${ocorrencias} rodadas distintas na PR ${pr_canonica} (US ${US}, ciclo ${ciclo}, escalada \`${esc_cod:-e${esc_seq}}\`, modelos envolvidos: ${modelos_txt:-nao_informado}).

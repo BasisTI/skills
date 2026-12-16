@@ -559,7 +559,10 @@ fi
 touch "$STATE/falha_importar_pend"
 assert_case "S8 R9 (P2): falha ao importar pendência retorna erro_intervencao (saída 14)" 14 espera_decisao erro_intervencao \
   --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-p2-impfail --pendencias-dir "$PDIR"
-rm -f "$STATE/falha_importar_pend" "$STATE/herdr_sem_garantia"
+rm -f "$STATE/falha_importar_pend"
+assert_case "S8 R10 (P2): --pendencias-dir de outra US (TG-145 para orq/143) retorna erro_intervencao (saída 14)" 14 espera_decisao erro_intervencao \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-p2-outraus --pendencias-dir "$TMP/orq/TG-145/pendencias"
+rm -f "$STATE/herdr_sem_garantia"
 
 # 30. S2 R8 (sessão ausente): agent_session ausente (apenas terminal_id) -> ZERO prompts, saída 12!
 rm -f "$REL" "$STATE/prompts.log"

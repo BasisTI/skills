@@ -319,6 +319,24 @@ EOF
 check "S1 R9: bloco textual com Versão 1 e 3 é rejeitado como versao_ambigua (ordem 1/3)" 1 versao_ambigua --arquivo "$TMP/texto_amb_13.md" --rodada 1 --sha f85b180 --pr https://github.com/BasisTI/orq/pull/76
 check "S1 R9: bloco textual com Versão 3 e 1 é rejeitado como versao_ambigua (ordem 3/1)" 1 versao_ambigua --arquivo "$TMP/texto_amb_31.md" --rodada 1 --sha f85b180 --pr https://github.com/BasisTI/orq/pull/76
 
+# 27. S1 R10: colunas equivalentes conflitantes (Versão | Version com 1/3 e 3/1) rejeitadas como versao_ambigua!
+cat >"$TMP/cols_13.md" <<'EOF'
+# Entrega R1
+| PR | SHA Head | Versão | Version |
+| --- | --- | --- | --- |
+| https://github.com/BasisTI/orq/pull/76 | f85b180 | 1 | 3 |
+Resultado: OK
+EOF
+cat >"$TMP/cols_31.md" <<'EOF'
+# Entrega R1
+| PR | SHA Head | Versão | Version |
+| --- | --- | --- | --- |
+| https://github.com/BasisTI/orq/pull/76 | f85b180 | 3 | 1 |
+Resultado: OK
+EOF
+check "S1 R10: colunas equivalentes Versão=1 e Version=3 rejeitadas como versao_ambigua" 1 versao_ambigua --arquivo "$TMP/cols_13.md" --rodada 1 --sha f85b180 --pr https://github.com/BasisTI/orq/pull/76
+check "S1 R10: colunas equivalentes Versão=3 e Version=1 rejeitadas como versao_ambigua" 1 versao_ambigua --arquivo "$TMP/cols_31.md" --rodada 1 --sha f85b180 --pr https://github.com/BasisTI/orq/pull/76
+
 if [ "$falhas" -gt 0 ]; then
   echo "FALHOU: $falhas caso(s)"
   exit 1

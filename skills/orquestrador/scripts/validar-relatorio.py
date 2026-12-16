@@ -186,7 +186,7 @@ def extrair_shas_e_versao_entrega(
     cols_sha: list[int] | None = None
     cols_id: list[int] = []
     cols_ver: list[int] = []
-    linhas_tabela_atual: list[tuple[str, list[str], int | None, bool]] = []
+    linhas_tabela_atual: list[tuple[str, list[str], list[int], bool]] = []
 
     def pr_bloco_casa_alvo(pr_cand: tuple[str, str, str, str] | None) -> bool:
         if not (alvo_repo or alvo_num):
@@ -208,7 +208,7 @@ def extrair_shas_e_versao_entrega(
             versoes_casadas: list[int] = []
             alguma_linha_identificada = False
             invalida_casada = False
-            for id_txt, shas_ln, ver_ln, ver_inv in linhas_tabela_atual:
+            for id_txt, shas_ln, vers_ln, ver_inv in linhas_tabela_atual:
                 id_lower = id_txt.lower()
                 cand = extrair_pr_alvo(id_lower)
                 _, _, c_repo, c_num = cand
@@ -217,9 +217,12 @@ def extrair_shas_e_versao_entrega(
                 if alvo_repo and alvo_num:
                     if pr_casa(cand, (alvo_host, alvo_org, alvo_repo, alvo_num)):
                         for s in shas_ln:
-                            casadas.append((s, ver_ln))
-                        if ver_ln is not None:
-                            versoes_casadas.append(ver_ln)
+                            if vers_ln:
+                                for vv in vers_ln:
+                                    casadas.append((s, vv))
+                            else:
+                                casadas.append((s, None))
+                        versoes_casadas.extend(vers_ln)
                         if ver_inv:
                             invalida_casada = True
                 elif alvo_repo:
@@ -227,9 +230,12 @@ def extrair_shas_e_versao_entrega(
                         rf"(?i)(?:^|[^a-z0-9_-]){re.escape(alvo_repo)}(?:$|[^a-z0-9_-])", id_lower
                     ):
                         for s in shas_ln:
-                            casadas.append((s, ver_ln))
-                        if ver_ln is not None:
-                            versoes_casadas.append(ver_ln)
+                            if vers_ln:
+                                for vv in vers_ln:
+                                    casadas.append((s, vv))
+                            else:
+                                casadas.append((s, None))
+                        versoes_casadas.extend(vers_ln)
                         if ver_inv:
                             invalida_casada = True
                         alguma_linha_identificada = True
@@ -239,19 +245,25 @@ def extrair_shas_e_versao_entrega(
                 if invalida_casada:
                     versao_invalida = True
             else:
-                for _, shas_ln, ver_ln, ver_inv in linhas_tabela_atual:
+                for _, shas_ln, vers_ln, ver_inv in linhas_tabela_atual:
                     for s in shas_ln:
-                        encontrados_pares.append((s, ver_ln))
-                    if ver_ln is not None:
-                        versoes_fallback.append(ver_ln)
+                        if vers_ln:
+                            for vv in vers_ln:
+                                encontrados_pares.append((s, vv))
+                        else:
+                            encontrados_pares.append((s, None))
+                    versoes_fallback.extend(vers_ln)
                     if ver_inv:
                         versao_invalida = True
         else:
-            for _, shas_ln, ver_ln, ver_inv in linhas_tabela_atual:
+            for _, shas_ln, vers_ln, ver_inv in linhas_tabela_atual:
                 for s in shas_ln:
-                    encontrados_pares.append((s, ver_ln))
-                if ver_ln is not None:
-                    versoes_fallback.append(ver_ln)
+                    if vers_ln:
+                        for vv in vers_ln:
+                            encontrados_pares.append((s, vv))
+                    else:
+                        encontrados_pares.append((s, None))
+                versoes_fallback.extend(vers_ln)
                 if ver_inv:
                     versao_invalida = True
         linhas_tabela_atual = []
@@ -286,7 +298,9 @@ def extrair_shas_e_versao_entrega(
                 if idx < len(celulas):
                     for m in SHA_HEX_RE.finditer(celulas[idx]):
                         shas_ln.append(m.group(1).lower())
-            ver_ln: int | None = None
+            # S1 R10: coleta TODAS as colunas equivalentes de versão na linha (ex.: Versão e Version)
+            # sem interromper no primeiro valor, detectando conflitos (1/3 ou 3/1) independentemente da ordem!
+            vers_ln: list[int] = []
             ver_inv = False
             for idx in cols_ver:
                 if idx < len(celulas):
@@ -298,8 +312,7 @@ def extrair_shas_e_versao_entrega(
                         try:
                             v_int = int(mv.group(1))
                             if v_int >= 1:
-                                ver_ln = v_int
-                                break
+                                vers_ln.append(v_int)
                             else:
                                 ver_inv = True
                         except ValueError:
@@ -307,7 +320,7 @@ def extrair_shas_e_versao_entrega(
                     else:
                         ver_inv = True
             id_txt = " ".join(celulas[i] for i in cols_id if i < len(celulas))
-            linhas_tabela_atual.append((id_txt, shas_ln, ver_ln, ver_inv))
+            linhas_tabela_atual.append((id_txt, shas_ln, vers_ln, ver_inv))
             continue
         else:
             if cols_sha is not None:
