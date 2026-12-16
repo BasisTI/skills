@@ -31,7 +31,11 @@ case "$cmd:$sub" in
       echo '{"error":{"code":"agent_not_found","message":"not found"}}'
       exit 1
     fi
-    printf '{"result":{"agent":{"name":"%s","agent_status":"%s","pane_id":"%s","session_id":"%s"}}}\n' "$ag" "$st" "$pn" "$sid"
+    if [ -f "$TEST_STATE/sessao_ausente" ]; then
+      printf '{"result":{"agent":{"name":"%s","agent_status":"%s","pane_id":"%s","terminal_id":"T-31"}}}\n' "$ag" "$st" "$pn"
+    else
+      printf '{"result":{"agent":{"name":"%s","agent_status":"%s","pane_id":"%s","terminal_id":"T-31","agent_session":{"value":"%s"}}}}\n' "$ag" "$st" "$pn" "$sid"
+    fi
     exit 0 ;;
   pane:process-info)
     if [ -f "$TEST_STATE/procinfo_falha" ]; then
@@ -45,7 +49,19 @@ case "$cmd:$sub" in
     fi
     exit 0 ;;
   agent:prompt)
+    if [ "${1:-}" = "--help" ]; then
+      if [ -f "$TEST_STATE/herdr_sem_garantia" ]; then
+        echo "Usage: herdr agent prompt <TARGET> <TEXT> [--wait] [--timeout <ms>]"
+      else
+        echo "Usage: herdr agent prompt <TARGET> <TEXT> [--wait] [--timeout <ms>] [--session-id <id>]"
+      fi
+      exit 0
+    fi
     ag="$1"
+    if [ -f "$TEST_STATE/prompt_session_mismatch" ]; then
+      echo '{"error":{"code":"session_mismatch","message":"session changed atomically"}}'
+      exit 1
+    fi
     echo "$ag" >>"$TEST_STATE/prompts.log"
     if [ -f "$TEST_STATE/prompt_disconnect" ]; then
       exit 1
@@ -517,6 +533,54 @@ touch "$STATE/falha_atualizar"
 assert_case "S1/O10 R7: falha ao gravar entrega tardia na fronteira devolve erro_central (saída 14)" 14 entrega_valida erro_central \
   --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-falhaent
 rm -f "$STATE/relatorio_no_pre_envio" "$STATE/falha_atualizar" "$REL"
+
+# 29. S2 R8 (P2 Opção 1): Herdr instalado sem --session-id -> ZERO prompts, saída 12 (intervencao_humana_sessao), cria 1 pendência idempotente!
+rm -f "$REL" "$STATE/prompts.log"
+PDIR="$TMP/pend_p2"
+touch "$STATE/herdr_sem_garantia"
+assert_case "S2 R8 (P2): transporte sem --session-id suspende envio com intervencao_humana_sessao (saída 12)" 12 espera_decisao intervencao_humana_sessao \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-p2 --pendencias-dir "$PDIR"
+if [ -f "$STATE/prompts.log" ] || [ "$(ls -1 "$PDIR" 2>/dev/null | wc -l)" -ne 1 ]; then
+  echo "FAIL S2 R8 (P2): esperava 0 prompts e 1 arquivo de pendência"
+  falhas=$((falhas + 1))
+else
+  echo "ok   S2 R8 (P2): zero prompts e 1 pendência de intervenção humana criada"
+fi
+rm -f "$STATE/herdr_sem_garantia"
+
+# 30. S2 R8 (sessão ausente): agent_session ausente (apenas terminal_id) -> ZERO prompts, saída 12!
+rm -f "$REL" "$STATE/prompts.log"
+touch "$STATE/sessao_ausente"
+assert_case "S2 R8: sessão ausente (só terminal_id) suspende envio (saída 12)" 12 espera_decisao intervencao_humana_sessao \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-sem-sessao
+if [ -f "$STATE/prompts.log" ]; then
+  echo "FAIL S2 R8: não deveria enviar prompt com sessão ausente"
+  falhas=$((falhas + 1))
+else
+  echo "ok   S2 R8: zero prompts enviados quando apenas terminal_id está presente"
+fi
+rm -f "$STATE/sessao_ausente"
+
+# 31. S2 R8 (troca após última leitura): transporte atômico devolve session_mismatch -> impedida sem entregar!
+rm -f "$REL" "$STATE/prompts.log"
+touch "$STATE/prompt_session_mismatch"
+assert_case "S2 R8: troca de sessão após última leitura recusada atomicamente (saída 14)" 14 ocioso_sem_relatorio impedimento \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-atom-swap
+if [ -f "$STATE/prompts.log" ]; then
+  echo "FAIL S2 R8: prompt não deveria ter sido entregue em session_mismatch"
+  falhas=$((falhas + 1))
+else
+  echo "ok   S2 R8: zero prompts entregues em session_mismatch atômico"
+fi
+rm -f "$STATE/prompt_session_mismatch"
+
+# 32. S1 R8: relatório aparece logo após autorização e Central falha ao persistir -> erro_central (saída 14, nunca exit 0)!
+rm -f "$REL" "$STATE/prompts.log"
+echo "$REL" >"$STATE/relatorio_no_instante"
+touch "$STATE/falha_relatorio_central"
+assert_case "S1 R8: falha ao persistir relatório intermediário devolve erro_central (saída 14)" 14 entrega_valida erro_central \
+  --agente exec1 --relatorio "$REL" --us orq/143 --rodada 6 --sha "$SHA" --pane w1:p31 --chave k-rel-interm-fail
+rm -f "$STATE/relatorio_no_instante" "$STATE/falha_relatorio_central" "$REL"
 
 if [ "$falhas" -gt 0 ]; then
   echo "FALHOU: $falhas caso(s)"

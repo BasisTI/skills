@@ -187,11 +187,27 @@ cmd_start() {
 
 # --- prompt ------------------------------------------------------------------
 
+suporta_sessao_prompt() {
+  local ajuda
+  ajuda=$(herdr agent prompt --help 2>&1 || true)
+  printf '%s\n' "$ajuda" | grep -q -- '--session-id'
+}
+
+cmd_suporta_sessao() {
+  if suporta_sessao_prompt; then
+    emitir suportado "herdr agent prompt anuncia suporte atômico a --session-id" --argjson suporta_sessao true
+    exit 0
+  fi
+  emitir nao_suportado "herdr agent prompt não suporta garantia atômica de sessão (--session-id ausente)" --argjson suporta_sessao false
+  exit 6
+}
+
 cmd_prompt() {
-  local agente="" texto="" timeout=60000 pos=()
+  local agente="" texto="" timeout=60000 sessao="" pos=()
   while [ $# -gt 0 ]; do
     case "$1" in
       --timeout) [ $# -ge 2 ] || uso "--timeout sem valor"; timeout="$2"; shift 2 ;;
+      --sessao) [ $# -ge 2 ] || uso "--sessao sem valor"; sessao="$2"; shift 2 ;;
       *) pos+=("$1"); shift ;;
     esac
   done
@@ -202,7 +218,16 @@ cmd_prompt() {
   validar_timeout "$timeout"
 
   local out rc=0 cod st
-  out=$(herdr agent prompt "$agente" "$texto" --wait --timeout "$timeout" 2>&1) || rc=$?
+  local prompt_args=(agent prompt "$agente" "$texto" --wait --timeout "$timeout")
+  if [ -n "$sessao" ]; then
+    if ! suporta_sessao_prompt; then
+      emitir transporte_sem_garantia_sessao "herdr agent prompt não suporta --session-id; nenhum prompt enviado" \
+        --arg agente "$agente" --arg sessao "$sessao"
+      exit 6
+    fi
+    prompt_args+=(--session-id "$sessao")
+  fi
+  out=$(herdr "${prompt_args[@]}" 2>&1) || rc=$?
 
   if [ "$rc" -eq 0 ]; then
     st=$(status_do_agente "$agente")
@@ -218,6 +243,10 @@ cmd_prompt() {
     agent_blocked)
       emitir recusado_bloqueado "$agente está blocked; o Herdr recusou e nada foi enviado" \
         --arg agente "$agente"
+      exit 4 ;;
+    session_mismatch)
+      emitir recusado_sessao_divergente "sessão do destino $agente divergiu de $sessao no ato do envio; nada foi enviado" \
+        --arg agente "$agente" --arg sessao "$sessao"
       exit 4 ;;
     timeout|agent_prompt_stalled)
       st=$(status_do_agente "$agente")
@@ -250,7 +279,7 @@ cmd_estado() {
   else
     st=$(jq -r '.result.agent.agent_status // ""' <<<"$out" 2>/dev/null || true)
     pane=$(jq -r '.result.agent.pane_id // ""' <<<"$out" 2>/dev/null || true)
-    sessao=$(jq -r '.result.agent.session_id // .result.agent.terminal_id // ""' <<<"$out" 2>/dev/null || true)
+    sessao=$(jq -r '.result.agent.agent_session.value // .result.agent.session_id // ""' <<<"$out" 2>/dev/null || true)
     [ -n "$st" ] || st=desconhecido
   fi
   case "$st" in
@@ -311,5 +340,6 @@ case "$sub" in
   prompt) cmd_prompt "$@" ;;
   estado) cmd_estado "$@" ;;
   filhos) cmd_filhos "$@" ;;
+  suporta-sessao) cmd_suporta_sessao "$@" ;;
   *) uso "subcomando desconhecido ou ausente: ${sub:-<nenhum>}" ;;
 esac

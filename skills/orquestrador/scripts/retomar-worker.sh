@@ -51,6 +51,7 @@ PROVA_NAO_ENVIO=""
 DECISAO_HUMANA=""
 PROMPT=""
 TIMEOUT_MS=60000
+PENDENCIAS_DIR=""
 DRY_RUN=0
 
 emitir() {
@@ -91,6 +92,7 @@ while [ $# -gt 0 ]; do
     --decisao-humana) DECISAO_HUMANA="${2:-}"; shift 2 ;;
     --prompt) PROMPT="${2:-}"; shift 2 ;;
     --timeout-ms) TIMEOUT_MS="${2:-60000}"; shift 2 ;;
+    --pendencias-dir) PENDENCIAS_DIR="${2:-}"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h|--help)
       awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"
@@ -253,6 +255,102 @@ if [ "$tem_pend" -gt 0 ]; then
   exit 12
 fi
 
+# 4.5. P2 Opção 1 (S2 R8): garantia atômica de sessão no transporte ANTES de autorizar/transmitir!
+# Preserva detecção, relatórios, pendências, reconciliação e outras US.
+# Se a sessão é ausente OU o transporte Herdr não suporta --session-id atomicamente,
+# NUNCA cria trava órfã, NUNCA gasta orçamento e NUNCA envia prompt automático:
+# consulta a Central em modo --dry-run para preservar bloqueios existentes e, se seria um envio,
+# solicita intervenção humana identificada uma única vez (saída 12)!
+if [ "$DRY_RUN" -eq 0 ]; then
+  transporte_ok=0
+  "$WORKERS" suporta-sessao >/dev/null 2>&1 && transporte_ok=1 || transporte_ok=0
+  if [ -z "$sessao_alvo" ] || [ "$transporte_ok" -ne 1 ]; then
+    motivo_p2="transporte_sem_garantia_sessao"
+    [ -z "$sessao_alvo" ] && motivo_p2="sessao_ausente"
+    pane_envio_dry="${pane_obs:-$PANE}"
+    dry_args=(us retomada solicitar "$US" --chave "$CHAVE" --rodada "$RODADA" --modo "$MODO" --motivo "$MOTIVO" --status-pane "$st" --max-tentativas "$MAX_TENTATIVAS" --dry-run --output json)
+    [ -n "$PAPEL" ] && dry_args+=(--papel "$PAPEL")
+    [ -n "$RESERVA" ] && dry_args+=(--reserva "$RESERVA")
+    [ -n "$GERACAO" ] && dry_args+=(--geracao "$GERACAO")
+    [ -n "$pane_envio_dry" ] && dry_args+=(--pane "$pane_envio_dry")
+    [ -n "$sessao_alvo" ] && dry_args+=(--sessao "$sessao_alvo")
+    [ -n "$PR_URL" ] && dry_args+=(--pr "$PR_URL")
+    [ -n "$SHA" ] && dry_args+=(--sha "$SHA")
+    [ -n "$FIM_TESTES" ] && dry_args+=(--fim-testes "$FIM_TESTES")
+    [ "$RECONCILIAR_ANT" -eq 1 ] && dry_args+=(--reconciliar-anterior)
+    [ -n "$PROVA_NAO_ENVIO" ] && dry_args+=(--prova-nao-envio "$PROVA_NAO_ENVIO")
+    [ -n "$DECISAO_HUMANA" ] && dry_args+=(--decisao-humana "$DECISAO_HUMANA")
+    dry_out=""
+    if ! dry_out=$(orq "${dry_args[@]}" 2>&1); then
+      emitir ocioso_sem_relatorio impedimento "falha ao validar retomada na Central" \
+        --arg agente "$AGENTE" --arg us "$US" --arg erro "$dry_out" --argjson bloqueia_apenas_us true
+      exit 14
+    fi
+    dry_acao=$(jq -r '.acao // ""' <<<"$dry_out")
+    case "$dry_acao" in
+      relatorio_ja_disponivel)
+        emitir entrega_valida liberar_revisao "Central indicou relatório já disponível" \
+          --arg agente "$AGENTE" --arg us "$US" --argjson central "$dry_out"
+        exit 0 ;;
+      aguardar_trabalho)
+        emitir trabalhando aguardar "Central indicou trabalho ativo" \
+          --arg agente "$AGENTE" --arg us "$US" --argjson central "$dry_out"
+        exit 10 ;;
+      aguardar_decisao)
+        emitir espera_decisao aguardar_decisao "Central indicou pendência ou decisão aberta para $US" \
+          --arg agente "$AGENTE" --arg us "$US" --argjson central "$dry_out"
+        exit 12 ;;
+      ja_registrada|ja_em_andamento|reconciliacao_pendente)
+        emitir ocioso_sem_relatorio "$dry_acao" "retomada já registrada/em andamento ou pendente de reconciliação; nenhuma duplicata enviada" \
+          --arg agente "$AGENTE" --arg us "$US" --argjson central "$dry_out"
+        exit 13 ;;
+      impedimento|entrega_incompativel)
+        imp=$(jq -r '.impedimento // "impedimento"' <<<"$dry_out")
+        emitir ocioso_sem_relatorio "$dry_acao" "retomada impedida ($imp); demais US seguem em execução" \
+          --arg agente "$AGENTE" --arg us "$US" --arg impedimento "$imp" --argjson bloqueia_apenas_us true --argjson central "$dry_out"
+        exit 14 ;;
+    esac
+    # Central permitiria o envio, mas o transporte não garante a sessão atomicamente (P2 Opção 1):
+    # suspende o envio automático sem gravar tentativa, sem gastar orçamento e sem enviar prompt!
+    pend_arq=""
+    if [ -n "$PENDENCIAS_DIR" ]; then
+      mkdir -p "$PENDENCIAS_DIR"
+      slug_ch=$(printf '%s' "${US}-r${RODADA}-${CHAVE}" | tr '[:upper:]/:' '[:lower:]--' | tr -cd 'a-z0-9_-' | cut -c1-48)
+      pend_arq="$PENDENCIAS_DIR/intervencao-sessao-${slug_ch}.md"
+      if [ ! -f "$pend_arq" ]; then
+        cat >"$pend_arq" <<EOF
+---
+tipo: decisao
+titulo: Intervenção humana para retomada de ${US} (R${RODADA}, chave ${CHAVE})
+autor: coordenador
+opcoes:
+  - id: 1
+    titulo: Confirmar sessão e retomar manualmente
+    descricao: Validar a sessão ativa no pane ${pane_alvo:-desconhecido} e acionar o worker manualmente.
+    recomendada: true
+  - id: 2
+    titulo: Não retomar e encerrar a rodada
+    descricao: Manter a retomada suspensa sem enviar novo prompt.
+---
+## Contexto
+A US ${US} (rodada R${RODADA}, agente ${AGENTE}, pane ${pane_alvo:-desconhecido}, chave ${CHAVE}) ficou ociosa sem relatório válido, porém o envio automático foi suspenso conforme P2 Opção 1 (${motivo_p2}).
+
+## Pergunta
+Como prosseguir com a retomada da chave ${CHAVE} no pane ${pane_alvo:-desconhecido}?
+
+## O que fica bloqueado
+Apenas o envio automático da chave ${CHAVE} na US ${US}. Detecção, relatórios, reconciliação e demais US seguem normalmente.
+EOF
+      fi
+    fi
+    emitir espera_decisao intervencao_humana_sessao "envio automático suspenso por P2 Opção 1 ($motivo_p2); intervenção humana solicitada sem gastar orçamento nem enviar prompt" \
+      --arg agente "$AGENTE" --arg us "$US" --arg chave "$CHAVE" --arg pane "$pane_alvo" --arg sessao "$sessao_alvo" \
+      --arg impedimento "$motivo_p2" --arg pendencia_arquivo "$pend_arq" \
+      --argjson garantia_sessao_transporte false --argjson bloqueia_apenas_us true
+    exit 12
+  fi
+fi
+
 # 5. Revalidação transacional e reivindicação idempotente na Central (`orq`)
 pane_envio="${pane_obs:-$PANE}"
 sol_args=(us retomada solicitar "$US" --chave "$CHAVE" --rodada "$RODADA" --modo "$MODO" --motivo "$MOTIVO" --status-pane "$st" --max-tentativas "$MAX_TENTATIVAS" --output json)
@@ -322,7 +420,20 @@ if rel_out2=$(validar_rel 2>/dev/null); then
   [ -n "$PR_URL" ] && rel2_args+=(--pr "$PR_URL")
   [ -n "${SHA:-$sha_rel2}" ] && rel2_args+=(--sha "${SHA:-$sha_rel2}")
   [[ "$ver_rel2" =~ ^[0-9]+$ ]] && [ "$ver_rel2" -ge 1 ] && rel2_args+=(--versao-entrega "$ver_rel2")
-  orq "${rel2_args[@]}" >/dev/null 2>&1 || true
+  rel2_rc=0
+  rel2_out=$(orq "${rel2_args[@]}" 2>&1) || rel2_rc=$?
+  if [ "$rel2_rc" -ne 0 ]; then
+    emitir entrega_valida erro_central "relatório apareceu após autorização mas falhou ao persistir entrega na Central (código $rel2_rc); revisão suspensa" \
+      --arg agente "$AGENTE" --arg us "$US" --arg erro_central "$rel2_out" --argjson relatorio "$rel_out2" --argjson bloqueia_apenas_us true
+    exit 14
+  fi
+  rel2_acao=$(jq -r '.acao // ""' <<<"$rel2_out" 2>/dev/null || true)
+  if [ "$rel2_acao" = "entrega_incompativel" ]; then
+    rel2_imp=$(jq -r '.impedimento // "entrega_incompativel_com_tentativa"' <<<"$rel2_out" 2>/dev/null || echo "entrega_incompativel_com_tentativa")
+    emitir entrega_valida entrega_incompativel "relatório após autorização incompatível com a entrega vigente ($rel2_imp); revisão suspensa" \
+      --arg agente "$AGENTE" --arg us "$US" --arg impedimento "$rel2_imp" --argjson relatorio "$rel_out2" --argjson central "$rel2_out" --argjson bloqueia_apenas_us true
+    exit 14
+  fi
   emitir entrega_valida evitada_por_relatorio "relatório válido apareceu no instante da retomada; prompt não enviado" \
     --arg agente "$AGENTE" --arg us "$US" --argjson relatorio "$rel_out2"
   exit 0
@@ -380,7 +491,7 @@ elif [ "$f_rc2" -ne 0 ]; then
   exit 14
 fi
 
-# S2 R4: nova conferência da entrega imediatamente antes de assumir a transição exclusiva na Central
+# S2 R4/R8: nova conferência da entrega imediatamente antes de assumir a transição exclusiva na Central
 rel_out_pre=""
 if rel_out_pre=$(validar_rel 2>/dev/null); then
   sha_relp=$(jq -r '.sha_encontrado // ""' <<<"$rel_out_pre" 2>/dev/null || true)
@@ -389,7 +500,20 @@ if rel_out_pre=$(validar_rel 2>/dev/null); then
   [ -n "$PR_URL" ] && relp_args+=(--pr "$PR_URL")
   [ -n "${SHA:-$sha_relp}" ] && relp_args+=(--sha "${SHA:-$sha_relp}")
   [[ "$ver_relp" =~ ^[0-9]+$ ]] && [ "$ver_relp" -ge 1 ] && relp_args+=(--versao-entrega "$ver_relp")
-  orq "${relp_args[@]}" >/dev/null 2>&1 || true
+  relp_rc=0
+  relp_out=$(orq "${relp_args[@]}" 2>&1) || relp_rc=$?
+  if [ "$relp_rc" -ne 0 ]; then
+    emitir entrega_valida erro_central "relatório apareceu antes do pré-envio mas falhou ao persistir entrega na Central (código $relp_rc); revisão suspensa" \
+      --arg agente "$AGENTE" --arg us "$US" --arg erro_central "$relp_out" --argjson relatorio "$rel_out_pre" --argjson bloqueia_apenas_us true
+    exit 14
+  fi
+  relp_acao=$(jq -r '.acao // ""' <<<"$relp_out" 2>/dev/null || true)
+  if [ "$relp_acao" = "entrega_incompativel" ]; then
+    relp_imp=$(jq -r '.impedimento // "entrega_incompativel_com_tentativa"' <<<"$relp_out" 2>/dev/null || echo "entrega_incompativel_com_tentativa")
+    emitir entrega_valida entrega_incompativel "relatório antes do pré-envio incompatível com a entrega vigente ($relp_imp); revisão suspensa" \
+      --arg agente "$AGENTE" --arg us "$US" --arg impedimento "$relp_imp" --argjson relatorio "$rel_out_pre" --argjson central "$relp_out" --argjson bloqueia_apenas_us true
+    exit 14
+  fi
   emitir entrega_valida evitada_por_relatorio "relatório válido apareceu antes da confirmação pré-envio; prompt não enviado" \
     --arg agente "$AGENTE" --arg us "$US" --argjson relatorio "$rel_out_pre"
   exit 0
@@ -492,7 +616,7 @@ if [ -z "$PROMPT" ]; then
 fi
 
 p_rc=0
-p_out=$("$WORKERS" prompt "$pane_alvo" "$PROMPT" --timeout "$TIMEOUT_MS" 2>&1) || p_rc=$?
+p_out=$("$WORKERS" prompt "$pane_alvo" "$PROMPT" --sessao "$sessao_alvo" --timeout "$TIMEOUT_MS" 2>&1) || p_rc=$?
 if [ "$p_rc" -eq 0 ]; then
   upd_rc=0
   upd_out=$(orq us retomada atualizar "$US" --chave "$CHAVE" --status enviada "${upd_tok_args[@]}" --output json 2>&1) || upd_rc=$?
@@ -514,10 +638,11 @@ if [ "$p_rc" -eq 0 ]; then
   exit 0
 fi
 
-# S3: SOMENTE recusas comprovadamente anteriores à transmissão (4=recusado_bloqueado, 5=sumiu)
+# S3 / S2 R8: SOMENTE recusas comprovadamente anteriores à transmissão
+# (4=recusado_bloqueado/recusado_sessao_divergente, 5=sumiu, 6=transporte_sem_garantia_sessao)
 # liberam a trava como 'impedida' (com --recusa-pre-envio e --token-envio do titular!).
 imp_envio=$(jq -r '.sinal // "falha_envio"' <<<"$p_out" 2>/dev/null || echo "falha_envio")
-if [ "$p_rc" -eq 4 ] || [ "$p_rc" -eq 5 ]; then
+if [ "$p_rc" -eq 4 ] || [ "$p_rc" -eq 5 ] || [ "$p_rc" -eq 6 ]; then
   upd_rc=0
   upd_out=$(orq us retomada atualizar "$US" --chave "$CHAVE" --status impedida --recusa-pre-envio --impedimento "recusa_pre_envio:${imp_envio}" "${upd_tok_args[@]}" --output json 2>&1) || upd_rc=$?
   if [ "$upd_rc" -ne 0 ]; then

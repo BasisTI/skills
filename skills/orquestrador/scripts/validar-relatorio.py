@@ -67,8 +67,11 @@ PR_CURTA_RE = re.compile(r"(?i)(?:^|[^a-z0-9_/-])([a-z0-9_.-]+)#([0-9]+)\b")
 PR_FIELD_RE = re.compile(
     r"(?i)^\s*[-*]?\s*(?:\*\*)?(?:pr|mr|pull\s*request|merge\s*request)(?:\*\*)?\s*[:=-]\s*(.+)$"
 )
+VERSAO_FIELD_ANY_RE = re.compile(
+    r"(?i)^\s*[-*]?\s*(?:\*\*)?(?:vers[ãa]o|version)(?:\*\*)?\s*[:=-]\s*(.+)$"
+)
 VERSAO_FIELD_RE = re.compile(
-    r"(?i)^\s*[-*]?\s*(?:\*\*)?(?:vers[ãa]o|version)(?:\*\*)?\s*[:=-]\s*v?([0-9]+)\b"
+    r"(?i)^\s*[-*]?\s*(?:\*\*)?(?:vers[ãa]o|version)(?:\*\*)?\s*[:=-]\s*v?([0-9]+)\s*$"
 )
 COL_SHA_RE = re.compile(
     r"(?i)^(?:sha|commit|head)(?:\s+(?:head|atual|da\s+entrega|da\s+rodada|de\s+entrega))?(?:\s*\([^)]*\))?$"
@@ -164,8 +167,8 @@ def split_celulas_tabela(ln: str) -> list[str]:
 
 def extrair_shas_e_versao_entrega(
     linhas: list[str], pr_alvo: str = "", repo_alvo: str = ""
-) -> tuple[list[tuple[str, int | None]], int | None, bool]:
-    """Retorna (pares_(sha, versao), versao_fallback, pr_textual_divergente)."""
+) -> tuple[list[tuple[str, int | None]], int | None, bool, bool]:
+    """Retorna (pares_(sha, versao), versao_fallback, pr_textual_divergente, versao_invalida)."""
     alvo_tuple = extrair_pr_alvo(pr_alvo)
     alvo_host, alvo_org, alvo_repo, alvo_num = alvo_tuple
     if not alvo_repo and repo_alvo:
@@ -173,6 +176,7 @@ def extrair_shas_e_versao_entrega(
 
     encontrados_pares: list[tuple[str, int | None]] = []
     versoes_fallback: list[int] = []
+    versao_invalida = False
     prs_textuais: list[tuple[str, str, str, str]] = []
     pr_corrente: tuple[str, str, str, str] | None = None
     ver_corrente: int | None = None
@@ -181,7 +185,7 @@ def extrair_shas_e_versao_entrega(
     cols_sha: list[int] | None = None
     cols_id: list[int] = []
     cols_ver: list[int] = []
-    linhas_tabela_atual: list[tuple[str, list[str], int | None]] = []
+    linhas_tabela_atual: list[tuple[str, list[str], int | None, bool]] = []
 
     def pr_bloco_casa_alvo(pr_cand: tuple[str, str, str, str] | None) -> bool:
         if not (alvo_repo or alvo_num):
@@ -195,14 +199,15 @@ def extrair_shas_e_versao_entrega(
         return True
 
     def finalizar_tabela() -> None:
-        nonlocal linhas_tabela_atual
+        nonlocal linhas_tabela_atual, versao_invalida
         if not linhas_tabela_atual:
             return
         if alvo_repo or alvo_num:
             casadas: list[tuple[str, int | None]] = []
             versoes_casadas: list[int] = []
             alguma_linha_identificada = False
-            for id_txt, shas_ln, ver_ln in linhas_tabela_atual:
+            invalida_casada = False
+            for id_txt, shas_ln, ver_ln, ver_inv in linhas_tabela_atual:
                 id_lower = id_txt.lower()
                 cand = extrair_pr_alvo(id_lower)
                 _, _, c_repo, c_num = cand
@@ -214,6 +219,8 @@ def extrair_shas_e_versao_entrega(
                             casadas.append((s, ver_ln))
                         if ver_ln is not None:
                             versoes_casadas.append(ver_ln)
+                        if ver_inv:
+                            invalida_casada = True
                 elif alvo_repo:
                     if c_repo == alvo_repo or re.search(
                         rf"(?i)(?:^|[^a-z0-9_-]){re.escape(alvo_repo)}(?:$|[^a-z0-9_-])", id_lower
@@ -222,22 +229,30 @@ def extrair_shas_e_versao_entrega(
                             casadas.append((s, ver_ln))
                         if ver_ln is not None:
                             versoes_casadas.append(ver_ln)
+                        if ver_inv:
+                            invalida_casada = True
                         alguma_linha_identificada = True
             if alguma_linha_identificada:
                 encontrados_pares.extend(casadas)
                 versoes_fallback.extend(versoes_casadas)
+                if invalida_casada:
+                    versao_invalida = True
             else:
-                for _, shas_ln, ver_ln in linhas_tabela_atual:
+                for _, shas_ln, ver_ln, ver_inv in linhas_tabela_atual:
                     for s in shas_ln:
                         encontrados_pares.append((s, ver_ln))
                     if ver_ln is not None:
                         versoes_fallback.append(ver_ln)
+                    if ver_inv:
+                        versao_invalida = True
         else:
-            for _, shas_ln, ver_ln in linhas_tabela_atual:
+            for _, shas_ln, ver_ln, ver_inv in linhas_tabela_atual:
                 for s in shas_ln:
                     encontrados_pares.append((s, ver_ln))
                 if ver_ln is not None:
                     versoes_fallback.append(ver_ln)
+                if ver_inv:
+                    versao_invalida = True
         linhas_tabela_atual = []
 
     for ln in linhas:
@@ -271,9 +286,12 @@ def extrair_shas_e_versao_entrega(
                     for m in SHA_HEX_RE.finditer(celulas[idx]):
                         shas_ln.append(m.group(1).lower())
             ver_ln: int | None = None
+            ver_inv = False
             for idx in cols_ver:
                 if idx < len(celulas):
                     cel_limpa = celulas[idx].strip("`* ")
+                    if not cel_limpa or cel_limpa in ("-", "—", "n/a", "N/A"):
+                        continue
                     mv = CELULA_VERSAO_RE.fullmatch(cel_limpa)
                     if mv:
                         try:
@@ -281,10 +299,14 @@ def extrair_shas_e_versao_entrega(
                             if v_int >= 1:
                                 ver_ln = v_int
                                 break
+                            else:
+                                ver_inv = True
                         except ValueError:
-                            pass
+                            ver_inv = True
+                    else:
+                        ver_inv = True
             id_txt = " ".join(celulas[i] for i in cols_id if i < len(celulas))
-            linhas_tabela_atual.append((id_txt, shas_ln, ver_ln))
+            linhas_tabela_atual.append((id_txt, shas_ln, ver_ln, ver_inv))
             continue
         else:
             if cols_sha is not None:
@@ -303,9 +325,10 @@ def extrair_shas_e_versao_entrega(
                 pr_corrente = cand_txt
                 ver_corrente = None
                 ultimo_idx_bloco = -1
-        m_ver = VERSAO_FIELD_RE.match(ln)
-        if m_ver:
-            try:
+        m_ver_any = VERSAO_FIELD_ANY_RE.match(ln)
+        if m_ver_any:
+            m_ver = VERSAO_FIELD_RE.match(ln)
+            if m_ver:
                 v_int = int(m_ver.group(1))
                 if v_int >= 1:
                     ver_corrente = v_int
@@ -314,8 +337,10 @@ def extrair_shas_e_versao_entrega(
                         if ultimo_idx_bloco >= 0 and encontrados_pares[ultimo_idx_bloco][1] is None:
                             s_ant, _ = encontrados_pares[ultimo_idx_bloco]
                             encontrados_pares[ultimo_idx_bloco] = (s_ant, v_int)
-            except ValueError:
-                pass
+                elif pr_bloco_casa_alvo(pr_corrente):
+                    versao_invalida = True
+            elif pr_bloco_casa_alvo(pr_corrente):
+                versao_invalida = True
         m_field = SHA_FIELD_RE.match(ln)
         if m_field:
             if pr_bloco_casa_alvo(pr_corrente):
@@ -326,7 +351,7 @@ def extrair_shas_e_versao_entrega(
     if cols_sha is not None:
         finalizar_tabela()
 
-    # S1 R6/R7: se o relatório textual declara explicitamente PR(s) e --pr/--repo alvo foi informado,
+    # S1 R6/R7/R8: se o relatório textual declara explicitamente PR(s) e --pr/--repo alvo foi informado,
     # mas NENHUMA das PRs declaradas corresponde ao alvo (incluindo host/org/repo/num), rejeita por pr_divergente!
     pr_textual_divergente = False
     if prs_textuais and (alvo_repo or alvo_num):
@@ -338,7 +363,7 @@ def extrair_shas_e_versao_entrega(
                 pr_textual_divergente = True
 
     versao_final = versoes_fallback[0] if versoes_fallback else None
-    return (encontrados_pares, versao_final, pr_textual_divergente)
+    return (encontrados_pares, versao_final, pr_textual_divergente, versao_invalida)
 
 
 def tem_evidencia_preenchida(linhas: list[str]) -> bool:
@@ -450,7 +475,7 @@ def main() -> None:
                 1,
             )
 
-    pares_encontrados, versao_fallback, pr_textual_divergente = extrair_shas_e_versao_entrega(
+    pares_encontrados, versao_fallback, pr_textual_divergente, versao_invalida = extrair_shas_e_versao_entrega(
         linhas_raw, pr_alvo=args.pr, repo_alvo=args.repo
     )
     shas_encontrados = [s for s, _ in pares_encontrados]
@@ -463,19 +488,27 @@ def main() -> None:
             },
             1,
         )
+    if versao_invalida:
+        emit(
+            {
+                "valido": False,
+                "motivo": "versao_invalida",
+                "detalhe": "versão explícita inválida (deve ser inteiro >= 1)",
+            },
+            1,
+        )
     sha_ok = None
     versao_encontrada = versao_fallback
     if args.sha:
         if not shas_encontrados:
             emit({"valido": False, "motivo": "sha_ausente", "sha_esperado": args.sha}, 1)
         esp = args.sha.strip().lower()
+        casados_pares: list[tuple[str, int | None]] = []
         for cand_sha, cand_ver in pares_encontrados:
             cl = cand_sha.lower()
             if cl == esp or cl.startswith(esp) or esp.startswith(cl):
-                sha_ok = cl
-                versao_encontrada = cand_ver
-                break
-        if not sha_ok:
+                casados_pares.append((cl, cand_ver))
+        if not casados_pares:
             emit(
                 {
                     "valido": False,
@@ -485,8 +518,34 @@ def main() -> None:
                 },
                 1,
             )
-    elif pares_encontrados and pares_encontrados[0][1] is not None:
-        versao_encontrada = pares_encontrados[0][1]
+        # S1 R8: resolução independente de ordem — se o mesmo (PR, SHA) aparece com versões
+        # conflitantes (ex.: v1 e v3), rejeita como ambíguo em vez de escolher a 1ª linha!
+        versoes_distintas = sorted({v for _, v in casados_pares if v is not None})
+        tem_sem_versao = any(v is None for _, v in casados_pares)
+        if len(versoes_distintas) > 1 or (len(versoes_distintas) == 1 and tem_sem_versao):
+            emit(
+                {
+                    "valido": False,
+                    "motivo": "versao_ambigua",
+                    "sha_esperado": args.sha,
+                    "versoes_encontradas": versoes_distintas,
+                },
+                1,
+            )
+        sha_ok = casados_pares[0][0]
+        versao_encontrada = versoes_distintas[0] if versoes_distintas else None
+    elif pares_encontrados:
+        versoes_distintas = sorted({v for _, v in pares_encontrados if v is not None})
+        if len(versoes_distintas) > 1:
+            emit(
+                {
+                    "valido": False,
+                    "motivo": "versao_ambigua",
+                    "versoes_encontradas": versoes_distintas,
+                },
+                1,
+            )
+        versao_encontrada = versoes_distintas[0] if versoes_distintas else versao_fallback
 
     payload_ok: dict = {
         "valido": True,

@@ -269,6 +269,36 @@ Resultado: OK
 EOF
 check "S1 R7: MR GitLab não libera PR GitHub de mesma org/repo/num" 1 sha_ausente --arquivo "$TMP/forja.md" --rodada 1 --sha aaaaaaa1111111 --pr https://github.com/BasisTI/orq/pull/78
 
+# 24. S1 R8: mesmo (PR, SHA) com versões conflitantes (1 e 3) rejeitado como versao_ambigua em AMBAS as ordens!
+cat >"$TMP/ambigua_13.md" <<'EOF'
+# Entrega R1
+| PR | SHA Head | Versão |
+| --- | --- | --- |
+| https://github.com/BasisTI/orq/pull/76 | f85b180 | 1 |
+| https://github.com/BasisTI/orq/pull/76 | f85b180 | 3 |
+Resultado: OK
+EOF
+cat >"$TMP/ambigua_31.md" <<'EOF'
+# Entrega R1
+| PR | SHA Head | Versão |
+| --- | --- | --- |
+| https://github.com/BasisTI/orq/pull/76 | f85b180 | 3 |
+| https://github.com/BasisTI/orq/pull/76 | f85b180 | 1 |
+Resultado: OK
+EOF
+check "S1 R8: (PR, SHA) com v1 e v3 é rejeitado como versao_ambigua (ordem 1,3)" 1 versao_ambigua --arquivo "$TMP/ambigua_13.md" --rodada 1 --sha f85b180 --pr https://github.com/BasisTI/orq/pull/76
+check "S1 R8: (PR, SHA) com v3 e v1 é rejeitado como versao_ambigua (ordem 3,1)" 1 versao_ambigua --arquivo "$TMP/ambigua_31.md" --rodada 1 --sha f85b180 --pr https://github.com/BasisTI/orq/pull/76
+
+# 25. S1 R8: versão explícita inválida (v0) é rejeitada como versao_invalida (nunca vira v1)!
+cat >"$TMP/v0.md" <<'EOF'
+# Entrega R1
+| PR | SHA Head | Versão |
+| --- | --- | --- |
+| https://github.com/BasisTI/orq/pull/76 | f85b180 | v0 |
+Resultado: OK
+EOF
+check "S1 R8: versão explícita inválida v0 é rejeitada como versao_invalida" 1 versao_invalida --arquivo "$TMP/v0.md" --rodada 1 --sha f85b180 --pr https://github.com/BasisTI/orq/pull/76
+
 if [ "$falhas" -gt 0 ]; then
   echo "FALHOU: $falhas caso(s)"
   exit 1
