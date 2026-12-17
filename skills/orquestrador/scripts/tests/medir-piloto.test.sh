@@ -1,0 +1,298 @@
+#!/bin/bash
+# Testes de scripts/medir-piloto.py (US orq #155).
+
+set -euo pipefail
+
+AQUI=$(cd "${BASH_SOURCE[0]%/*}" && pwd)
+SKILL_DIR=$(cd "$AQUI/../.." && pwd)
+SCRIPT="$SKILL_DIR/scripts/medir-piloto.py"
+EXEMPLO_DIR="$SKILL_DIR/assets/piloto-medicao-exemplo"
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+falhas=0
+
+assert_eq() {
+  local nome="$1" obtido="$2" esperado="$3"
+  if [ "$obtido" = "$esperado" ]; then
+    echo "ok   $nome"
+  else
+    echo "FAIL $nome (obtido='$obtido' esperado='$esperado')"
+    falhas=$((falhas + 1))
+  fi
+}
+
+# 1. Reprodução das ondas 435 e 436 (#143=21, #144=17, #145=14, 49 devoluções, mediana 17)
+OUT_BASE=$(python3 "$SCRIPT" \
+  --metricas "$EXEMPLO_DIR/metricas-onda-435.json" \
+  --metricas "$EXEMPLO_DIR/metricas-onda-436.json" \
+  --complemento "$EXEMPLO_DIR/complemento-exemplo.json" \
+  --formato json)
+
+assert_eq "base: orq/143 = 21 rodadas" "$(jq -r '.ciclos[] | select(.us=="orq/143") | .rodadas_codigo' <<<"$OUT_BASE")" "21"
+assert_eq "base: orq/144 = 17 rodadas" "$(jq -r '.ciclos[] | select(.us=="orq/144") | .rodadas_codigo' <<<"$OUT_BASE")" "17"
+assert_eq "base: orq/145 = 14 rodadas" "$(jq -r '.ciclos[] | select(.us=="orq/145") | .rodadas_codigo' <<<"$OUT_BASE")" "14"
+assert_eq "base: total devoluções = 49" "$(jq -r '.resumo.total_devolucoes' <<<"$OUT_BASE")" "49"
+assert_eq "base: mediana rodadas = 17" "$(jq -r '.resumo.mediana_rodadas_codigo' <<<"$OUT_BASE")" "17"
+assert_eq "base: orq/145 ciclo incompleto" "$(jq -r '.ciclos[] | select(.us=="orq/145") | .ciclo_completo' <<<"$OUT_BASE")" "false"
+assert_eq "base: orq/145 tempo_decorrido nulo" "$(jq -r '.ciclos[] | select(.us=="orq/145") | .tempos_s.tempo_decorrido_s' <<<"$OUT_BASE")" "null"
+assert_eq "base: hipótese em aberto" "$(jq -r '.avaliacao_hipotese.status' <<<"$OUT_BASE")" "em_aberto"
+assert_eq "base: sem teto à revisão" "$(jq -r '.avaliacao_hipotese.teto_revisao_imposto' <<<"$OUT_BASE")" "false"
+
+# Reprodutibilidade exata do relatório de exemplo
+python3 "$SCRIPT" \
+  --metricas "$EXEMPLO_DIR/metricas-onda-435.json" \
+  --metricas "$EXEMPLO_DIR/metricas-onda-436.json" \
+  --complemento "$EXEMPLO_DIR/complemento-exemplo.json" \
+  --saida-md "$TMP/repro.md" >/dev/null
+if diff -u "$EXEMPLO_DIR/relatorio-exemplo.md" "$TMP/repro.md" >/dev/null; then
+  echo "ok   base: relatório de exemplo reproduzível byte a byte"
+else
+  echo "FAIL base: relatório de exemplo divergiu"
+  falhas=$((falhas + 1))
+fi
+
+# 2. Reabertura (ciclo 1 e ciclo 2 separados na mesma US)
+cat >"$TMP/reabertura.json" <<'EOF'
+{
+  "revisoes": [
+    {"id": 1, "us": "orq/200", "onda_id": 450, "ciclo": 1, "rodada": 1, "resultado": "devolvida", "causa_retorno": "codigo", "achados": {"bloqueante": 1, "serio": 0, "menor": 0}},
+    {"id": 2, "us": "orq/200", "onda_id": 450, "ciclo": 1, "rodada": 2, "resultado": "aprovada", "causa_retorno": null, "achados": {"bloqueante": 0, "serio": 0, "menor": 0}},
+    {"id": 3, "us": "orq/200", "onda_id": 450, "ciclo": 2, "rodada": 1, "resultado": "devolvida", "causa_retorno": "codigo", "achados": {"bloqueante": 1, "serio": 0, "menor": 0}},
+    {"id": 4, "us": "orq/200", "onda_id": 450, "ciclo": 2, "rodada": 2, "resultado": "devolvida", "causa_retorno": "codigo", "achados": {"bloqueante": 1, "serio": 0, "menor": 0}},
+    {"id": 5, "us": "orq/200", "onda_id": 450, "ciclo": 2, "rodada": 3, "resultado": "aprovada", "causa_retorno": null, "achados": {"bloqueante": 0, "serio": 0, "menor": 0}}
+  ],
+  "ciclos": [
+    {"us": "orq/200", "ciclo": 1, "ciclo_completo": true, "ciclo_total_s": 1000, "execucao_s": 700, "revisao_s": 300},
+    {"us": "orq/200", "ciclo": 2, "ciclo_completo": true, "ciclo_total_s": 2000, "execucao_s": 1400, "revisao_s": 600}
+  ]
+}
+EOF
+OUT_REAB=$(python3 "$SCRIPT" --metricas "$TMP/reabertura.json" --formato json)
+assert_eq "reabertura: 2 ciclos medidos" "$(jq -r '.resumo.total_us_ciclos' <<<"$OUT_REAB")" "2"
+assert_eq "reabertura: 1 US distinta" "$(jq -r '.resumo.us_distintas' <<<"$OUT_REAB")" "1"
+assert_eq "reabertura: ciclo 1 = 2 rodadas" "$(jq -r '.ciclos[] | select(.ciclo==1) | .rodadas_codigo' <<<"$OUT_REAB")" "2"
+assert_eq "reabertura: ciclo 2 = 3 rodadas" "$(jq -r '.ciclos[] | select(.ciclo==2) | .rodadas_codigo' <<<"$OUT_REAB")" "3"
+
+# 3. Aprovação parcial + canonicalização de PR (sem duplicar PRs)
+cat >"$TMP/parcial-met.json" <<'EOF'
+{
+  "revisoes": [
+    {"id": 10, "us": "orq/201", "onda_id": 451, "ciclo": 1, "rodada": 1, "resultado": "devolvida", "causa_retorno": "codigo", "achados": {"bloqueante": 1, "serio": 0, "menor": 0}}
+  ],
+  "ciclos": [
+    {"us": "orq/201", "ciclo": 1, "ciclo_completo": true, "ciclo_total_s": 1500, "execucao_s": 1000, "revisao_s": 500}
+  ]
+}
+EOF
+cat >"$TMP/parcial-rec.json" <<'EOF'
+{
+  "achados": [
+    {"id": 1, "us": "orq/201", "onda_id": 451, "ciclo": 1, "rodada": 1, "pr_url": "https://github.com/BasisTI/skills/pull/20", "classe_causa": "contrato", "severidade": "bloqueante", "variante": "v1", "regressao": false, "falso_aceite": false}
+  ],
+  "prs_aprovadas": [
+    {"id": 1, "us": "orq/201", "onda_id": 451, "ciclo": 1, "rodada": 1, "pr_url": "http://GitHub.com:443/BasisTI/orq/pull/10/", "sha": "abc1234", "vigente": true},
+    {"id": 2, "us": "orq/201", "onda_id": 451, "ciclo": 1, "rodada": 1, "pr_url": "https://github.com/basisti/orq/pull/10?tab=files", "sha": "abc1234", "vigente": true}
+  ]
+}
+EOF
+OUT_PARC=$(python3 "$SCRIPT" --metricas "$TMP/parcial-met.json" --recorrencia "$TMP/parcial-rec.json" --formato json)
+assert_eq "parcial: aprovacao_parcial=true" "$(jq -r '.ciclos[0].aprovacao_parcial' <<<"$OUT_PARC")" "true"
+assert_eq "parcial: ciclo_completo=false" "$(jq -r '.ciclos[0].ciclo_completo' <<<"$OUT_PARC")" "false"
+assert_eq "parcial: PR aprovada deduplicada = 1" "$(jq -r '.ciclos[0].prs_aprovadas | length' <<<"$OUT_PARC")" "1"
+assert_eq "parcial: PRs observadas = 2" "$(jq -r '.ciclos[0].prs_observadas | length' <<<"$OUT_PARC")" "2"
+
+# 4. Eventos repetidos, revisões corrigidas, retries de CI e intervalos simultâneos
+cat >"$TMP/dup-met1.json" <<'EOF'
+{
+  "revisoes": [
+    {"id": 20, "us": "orq/202", "onda_id": 451, "ciclo": 1, "rodada": 1, "resultado": "devolvida", "causa_retorno": "codigo", "achados": {"bloqueante": 3, "serio": 0, "menor": 0}, "registrada_em": "2026-12-17T10:00:00Z", "atualizada_em": "2026-12-17T10:00:00Z"},
+    {"id": 21, "us": "orq/202", "onda_id": 451, "ciclo": 1, "rodada": 2, "resultado": "devolvida", "causa_retorno": "ci", "achados": {"bloqueante": 0, "serio": 0, "menor": 0}, "registrada_em": "2026-12-17T10:30:00Z", "atualizada_em": "2026-12-17T10:30:00Z"},
+    {"id": 22, "us": "orq/202", "onda_id": 451, "ciclo": 1, "rodada": 3, "resultado": "aprovada", "causa_retorno": null, "achados": {"bloqueante": 0, "serio": 0, "menor": 0}, "registrada_em": "2026-12-17T11:00:00Z", "atualizada_em": "2026-12-17T11:00:00Z"}
+  ],
+  "ciclos": [
+    {"us": "orq/202", "ciclo": 1, "ciclo_completo": true, "ciclo_total_s": 3600, "execucao_s": 1800, "revisao_s": 600}
+  ]
+}
+EOF
+cat >"$TMP/dup-met2.json" <<'EOF'
+{
+  "revisoes": [
+    {"id": 20, "us": "orq/202", "onda_id": 451, "ciclo": 1, "rodada": 1, "resultado": "devolvida", "causa_retorno": "codigo", "achados": {"bloqueante": 1, "serio": 0, "menor": 0}, "registrada_em": "2026-12-17T10:00:00Z", "atualizada_em": "2026-12-17T10:05:00Z"}
+  ]
+}
+EOF
+cat >"$TMP/dup-diario.json" <<'EOF'
+[
+  {"id": 500, "ts": "2026-12-17T10:25:00Z", "onda_id": 451, "us": "orq/202", "tipo": "ci.retry", "detalhe": {"retry": true}},
+  {"id": 500, "ts": "2026-12-17T10:25:00Z", "onda_id": 451, "us": "orq/202", "tipo": "ci.retry", "detalhe": {"retry": true}}
+]
+EOF
+cat >"$TMP/dup-rec.json" <<'EOF'
+{
+  "achados": [
+    {"id": 1, "us": "orq/202", "onda_id": 451, "ciclo": 1, "rodada": 1, "pr_url": "https://github.com/BasisTI/skills/pull/55", "classe_causa": "idempotencia", "severidade": "bloqueante", "variante": "v1", "regressao": true, "falso_aceite": false},
+    {"id": 2, "us": "orq/202", "onda_id": 451, "ciclo": 1, "rodada": 3, "pr_url": "http://github.com:443/basisti/skills/pull/55/", "classe_causa": "idempotencia", "severidade": "menor", "variante": "v2", "regressao": false, "falso_aceite": true}
+  ],
+  "avaliacoes": [
+    {"us": "orq/202", "ciclo": 1, "pr_url": "https://github.com/basisti/skills/pull/55", "classe_causa": "idempotencia", "ocorrencias_rodadas": 2}
+  ]
+}
+EOF
+cat >"$TMP/dup-comp.json" <<'EOF'
+{
+  "registros": [
+    {
+      "onda_id": 451,
+      "us": "orq/202",
+      "ciclo": 1,
+      "complexidade": "alta",
+      "fluxo": "antecipado",
+      "intervalos": {
+        "planejamento": [
+          {"inicio": "2026-12-17T09:00:00-03:00", "fim": "2026-12-17T09:30:00-03:00"},
+          {"inicio": "2026-12-17T09:15:00-03:00", "fim": "2026-12-17T09:45:00-03:00"}
+        ],
+        "cota": [
+          {"inicio": "2026-12-17T10:00:00Z", "fim": "2026-12-17T10:10:00Z"},
+          {"inicio": "2026-12-17T10:05:00Z", "fim": "2026-12-17T10:10:00Z"}
+        ]
+      }
+    }
+  ]
+}
+EOF
+OUT_DUP=$(python3 "$SCRIPT" \
+  --metricas "$TMP/dup-met1.json" \
+  --metricas "$TMP/dup-met2.json" \
+  --diario "$TMP/dup-diario.json" \
+  --diario "$TMP/dup-diario.json" \
+  --recorrencia "$TMP/dup-rec.json" \
+  --recorrencia "$TMP/dup-rec.json" \
+  --complemento "$TMP/dup-comp.json" \
+  --formato json)
+assert_eq "dedup: rodadas_codigo = 2 (retry CI ignorado)" "$(jq -r '.ciclos[0].rodadas_codigo' <<<"$OUT_DUP")" "2"
+assert_eq "dedup: retries_ci_ignorados = 2" "$(jq -r '.ciclos[0].retries_ci_ignorados' <<<"$OUT_DUP")" "2"
+assert_eq "dedup: classes_recorrentes = 1" "$(jq -r '.ciclos[0].classes_recorrentes' <<<"$OUT_DUP")" "1"
+assert_eq "dedup: regressoes = 1" "$(jq -r '.ciclos[0].regressoes' <<<"$OUT_DUP")" "1"
+assert_eq "dedup: defeitos_pos_aprovacao (falso_aceite) = 1" "$(jq -r '.ciclos[0].defeitos_pos_aprovacao' <<<"$OUT_DUP")" "1"
+assert_eq "dedup: união planejamento = 2700s" "$(jq -r '.ciclos[0].tempos_s.planejamento_s' <<<"$OUT_DUP")" "2700"
+assert_eq "dedup: união cota = 600s" "$(jq -r '.ciclos[0].tempos_s.cota_s' <<<"$OUT_DUP")" "600"
+
+# 5. Leitura estrita de contrato-comportamento.md (válido e inválidos)
+OUT_CONTR=$(python3 "$SCRIPT" --contrato-comportamento "$EXEMPLO_DIR/contrato-comportamento.exemplo.md" --formato json)
+assert_eq "contrato: us normalizada orq/999" "$(jq -r '.ciclos[0].us' <<<"$OUT_CONTR")" "orq/999"
+assert_eq "contrato: planejamento_s = 1500s (25m)" "$(jq -r '.ciclos[0].tempos_s.planejamento_s' <<<"$OUT_CONTR")" "1500"
+assert_eq "contrato: fluxo = antecipado" "$(jq -r '.ciclos[0].fluxo' <<<"$OUT_CONTR")" "antecipado"
+
+cat >"$TMP/sem-fuso.md" <<'EOF'
+# Contrato
+- **Onda:** 451
+- **US:** orq #998
+- **Ciclo:** 1
+- **Complexidade:** alta
+- **Fluxo:** antecipado
+- **Início:** 2026-12-17T10:00:00
+- **Fim:** 2026-12-17T10:20:00
+EOF
+rc_fuso=0
+python3 "$SCRIPT" --contrato-comportamento "$TMP/sem-fuso.md" --formato json >/dev/null 2>&1 || rc_fuso=$?
+assert_eq "contrato: rejeita timestamp sem fuso (rc=2)" "$rc_fuso" "2"
+
+cat >"$TMP/comp-invalida.md" <<'EOF'
+# Contrato
+- **Onda:** 451
+- **US:** orq #997
+- **Ciclo:** 1
+- **Complexidade:** extrema
+- **Fluxo:** antecipado
+EOF
+rc_comp=0
+python3 "$SCRIPT" --contrato-comportamento "$TMP/comp-invalida.md" --formato json >/dev/null 2>&1 || rc_comp=$?
+assert_eq "contrato: rejeita complexidade fora do domínio (rc=2)" "$rc_comp" "2"
+
+# 6. Comparação entre fluxos e hipótese do piloto (amostra insuficiente, suportada e não suportada)
+cat >"$TMP/hip-met.json" <<'EOF'
+{
+  "us_rodadas": [
+    {"us": "orq/301", "ciclo": 1, "rodadas": 2, "aprovada": true, "causas_retorno": {"codigo": 1}},
+    {"us": "orq/302", "ciclo": 1, "rodadas": 3, "aprovada": true, "causas_retorno": {"codigo": 2}},
+    {"us": "orq/303", "ciclo": 1, "rodadas": 3, "aprovada": true, "causas_retorno": {"codigo": 2}},
+    {"us": "orq/304", "ciclo": 1, "rodadas": 4, "aprovada": true, "causas_retorno": {"codigo": 3}},
+    {"us": "orq/305", "ciclo": 1, "rodadas": 5, "aprovada": true, "causas_retorno": {"codigo": 4}},
+    {"us": "orq/310", "ciclo": 1, "rodadas": 17, "aprovada": true, "causas_retorno": {"codigo": 16}}
+  ],
+  "ciclos": [
+    {"us": "orq/301", "ciclo": 1, "ciclo_completo": true, "ciclo_total_s": 1000},
+    {"us": "orq/302", "ciclo": 1, "ciclo_completo": true, "ciclo_total_s": 1200},
+    {"us": "orq/303", "ciclo": 1, "ciclo_completo": true, "ciclo_total_s": 1300},
+    {"us": "orq/304", "ciclo": 1, "ciclo_completo": true, "ciclo_total_s": 1400},
+    {"us": "orq/305", "ciclo": 1, "ciclo_completo": true, "ciclo_total_s": 1500},
+    {"us": "orq/310", "ciclo": 1, "ciclo_completo": true, "ciclo_total_s": 9000}
+  ]
+}
+EOF
+cat >"$TMP/hip-ok.json" <<'EOF'
+{
+  "registros": [
+    {"onda_id": 452, "us": "orq/301", "ciclo": 1, "complexidade": "alta", "fluxo": "antecipado", "defeitos_pos_aprovacao": 0},
+    {"onda_id": 452, "us": "orq/302", "ciclo": 1, "complexidade": "alta", "fluxo": "antecipado", "defeitos_pos_aprovacao": 0},
+    {"onda_id": 452, "us": "orq/303", "ciclo": 1, "complexidade": "alta", "fluxo": "antecipado", "defeitos_pos_aprovacao": 0},
+    {"onda_id": 452, "us": "orq/304", "ciclo": 1, "complexidade": "alta", "fluxo": "antecipado", "defeitos_pos_aprovacao": 0},
+    {"onda_id": 452, "us": "orq/305", "ciclo": 1, "complexidade": "alta", "fluxo": "antecipado", "defeitos_pos_aprovacao": 0},
+    {"onda_id": 436, "us": "orq/310", "ciclo": 1, "complexidade": "alta", "fluxo": "direto", "defeitos_pos_aprovacao": 0}
+  ]
+}
+EOF
+OUT_HIP_OK=$(python3 "$SCRIPT" --metricas "$TMP/hip-met.json" --complemento "$TMP/hip-ok.json" --formato json)
+assert_eq "hipótese: suportada com 5 US mediana 3 e 0 defeitos" "$(jq -r '.avaliacao_hipotese.status' <<<"$OUT_HIP_OK")" "hipotese_suportada"
+
+cat >"$TMP/hip-defeito.json" <<'EOF'
+{
+  "registros": [
+    {"onda_id": 452, "us": "orq/301", "ciclo": 1, "complexidade": "alta", "fluxo": "antecipado", "defeitos_pos_aprovacao": 1},
+    {"onda_id": 452, "us": "orq/302", "ciclo": 1, "complexidade": "alta", "fluxo": "antecipado", "defeitos_pos_aprovacao": 1},
+    {"onda_id": 452, "us": "orq/303", "ciclo": 1, "complexidade": "alta", "fluxo": "antecipado", "defeitos_pos_aprovacao": 0},
+    {"onda_id": 452, "us": "orq/304", "ciclo": 1, "complexidade": "alta", "fluxo": "antecipado", "defeitos_pos_aprovacao": 0},
+    {"onda_id": 452, "us": "orq/305", "ciclo": 1, "complexidade": "alta", "fluxo": "antecipado", "defeitos_pos_aprovacao": 0},
+    {"onda_id": 436, "us": "orq/310", "ciclo": 1, "complexidade": "alta", "fluxo": "direto", "defeitos_pos_aprovacao": 0}
+  ]
+}
+EOF
+OUT_HIP_DEF=$(python3 "$SCRIPT" --metricas "$TMP/hip-met.json" --complemento "$TMP/hip-defeito.json" --formato json)
+assert_eq "hipótese: não suportada com aumento de defeitos pós-aprovação" "$(jq -r '.avaliacao_hipotese.status' <<<"$OUT_HIP_DEF")" "hipotese_nao_suportada"
+
+# Amostra parcial (3 US no fluxo antecipado)
+OUT_HIP_PARC=$(python3 "$SCRIPT" --metricas "$TMP/hip-met.json" --complemento "$TMP/hip-ok.json" --us orq/301 --us orq/302 --us orq/303 --formato json)
+assert_eq "hipótese: amostra_insuficiente com 3/5 US" "$(jq -r '.avaliacao_hipotese.status' <<<"$OUT_HIP_PARC")" "amostra_insuficiente"
+
+# 7. Coleta somente leitura via mock de `orq`
+cat >"$TMP/orq-mock" <<EOF
+#!/bin/bash
+printf '%s\n' "\$*" >>"$TMP/orq-calls.log"
+case "\$1 \$2" in
+  "metricas --onda")
+    cat "$EXEMPLO_DIR/metricas-onda-435.json"
+    ;;
+  "us recorrencia")
+    echo '{"achados":[],"avaliacoes":[],"prs_aprovadas":[],"decisoes":[]}'
+    ;;
+  "diario --onda")
+    echo '[]'
+    ;;
+  *)
+    echo "subcomando inesperado: \$*" >&2
+    exit 1
+    ;;
+esac
+EOF
+chmod +x "$TMP/orq-mock"
+OUT_MOCK=$(python3 "$SCRIPT" --coletar-orq --orq-bin "$TMP/orq-mock" --onda 435 --formato json)
+assert_eq "coletar-orq: leu orq/143 = 21 rodadas" "$(jq -r '.ciclos[0].rodadas_codigo' <<<"$OUT_MOCK")" "21"
+assert_eq "coletar-orq: exatamente 3 chamadas somente leitura" "$(wc -l <"$TMP/orq-calls.log" | tr -d ' ')" "3"
+
+if [ "$falhas" -gt 0 ]; then
+  echo "TOTAL FALHAS: $falhas"
+  exit 1
+fi
+echo "Todos os testes de medir-piloto.py passaram."
