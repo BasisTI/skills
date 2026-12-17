@@ -11,9 +11,9 @@ A seleção da `complexidade` e do `fluxo` pertence ao coordenador:
 ## Cabeçalho (convenção do piloto)
 
 ```yaml
-onda: <id ou nome da onda>
-US: <projeto>#<numero>
-ciclo: <inteiro >= 1>
+onda: 451
+US: orq/154
+ciclo: 1
 complexidade: simples | media | alta
 fluxo: direto | roteiro | antecipado
 inicio: 2026-12-17T13:00:00-03:00
@@ -23,6 +23,9 @@ revisor: <alias/modelo>
 pr: "[<repo>#<n>](<url>)"
 ```
 
+- `onda` é o **id inteiro da onda na Central** (não o nome da onda).
+- `US` segue `<projeto>/<numero>` (ex.: `orq/154`).
+- `ciclo` é o **inteiro (`>= 1`) do ciclo da US na Central**.
 - `inicio` e `fim` usam RFC3339 com fuso horário (`fim` permanece vazio enquanto o ciclo estiver aberto).
 - `pr` segue [como citar uma MR ou PR](../SKILL.md#como-citar-uma-mr-ou-pr).
 
@@ -63,7 +66,7 @@ A contagem de recorrências e a decisão de escalada pertencem exclusivamente à
 
 ```yaml
 onda: 440
-US: orq#144
+US: orq/144
 ciclo: 1
 complexidade: alta
 fluxo: antecipado
@@ -76,9 +79,9 @@ pr: "[orq#77](https://github.com/BasisTI/orq/pull/77)"
 
 | ID | Caminho | Estado inicial | Ação | Resultado esperado | Efeitos esperados e o que permanece intacto | Teste | Evidência por versão | Classificação |
 |---|---|---|---|---|---|---|---|---|
-| `R144-01` | `orq us status` | US `orq#144` em `exec`, pane `w1:p2`, papel `implementacao`, modelo `m1`, esforço `medium` | `orq us status orq#144 exec --pane w1:p2 --papel implementacao --rodada 1 --modelo m1 --esforco high` (mesmo agente) | Exit 0; status `exec` atualizado | Muda: esforço gravado para `high`; diário registra atualização; métricas refletem `m1`. Intacto: pane `w1:p2`, papel, ciclo e demais US. | `TestStatusMesmoAgente` | `v2 (a1b2c3d): pass; estado=high, diario +1, metricas sem duplicar` | `sucesso` |
+| `R144-01` | `orq us status` | US `orq/144` em `exec`, pane `w1:p2`, papel `implementacao`, modelo `m1`, esforço `medium` | `orq us status orq/144 exec --pane w1:p2 --papel implementacao --rodada 1 --modelo m1 --esforco high` (mesmo agente) | Exit 0; status `exec` atualizado | Muda: esforço gravado para `high`; diário registra atualização; métricas refletem `m1`. Intacto: pane `w1:p2`, papel, ciclo e demais US. | `TestStatusMesmoAgente` | `v2 (a1b2c3d): pass; estado=high, diario +1, metricas sem duplicar` | `sucesso` |
 | `R144-02` | `orq reserva renovar --status` | Mesmo estado inicial de `R144-01`, reserva ativa `<id>` geração `1` | `orq reserva renovar <id> --geracao 1 --status exec --pane w1:p2 --papel implementacao --rodada 1 --contrato <json> --modelo m1 --esforco high` (mesmo agente) | Exit 0; reserva renovada e status transitado atomicamente | Muda: validade e esforço atualizados no estado persistido e no diário. Intacto: pane `w1:p2`, histórico anterior e métricas de rodadas já fechadas. | `TestRenovacaoMesmoAgente` | `v2 (a1b2c3d): pass; estado=high, diario +1, metricas coerentes` | `sucesso` |
-| `R144-03` | `orq us status` | Pane `w1:p2` com agente/modelo `m1`, esforço `medium` | Trocar agente/modelo no mesmo pane via `orq us status orq#144 exec --pane w1:p2 --papel implementacao --rodada 1 --modelo m2 --esforco low` | Exit 0; titular/modelo trocado para `m2` | Muda: estado persistido atualiza modelo/esforço; diário grava `modelo_antes=m1`; métricas atribuem trecho novo a `m2`. Intacto: histórico de `m1` e demais panes. | `TestStatusTrocaAgenteMesmoPane` | `v2 (a1b2c3d): pass; modelo_antes=m1 no diario, metricas separadas` | `sucesso` |
+| `R144-03` | `orq us status` | Pane `w1:p2` com agente/modelo `m1`, esforço `medium` | Trocar agente/modelo no mesmo pane via `orq us status orq/144 exec --pane w1:p2 --papel implementacao --rodada 1 --modelo m2 --esforco low` | Exit 0; titular/modelo trocado para `m2` | Muda: estado persistido atualiza modelo/esforço; diário grava `modelo_antes=m1`; métricas atribuem trecho novo a `m2`. Intacto: histórico de `m1` e demais panes. | `TestStatusTrocaAgenteMesmoPane` | `v2 (a1b2c3d): pass; modelo_antes=m1 no diario, metricas separadas` | `sucesso` |
 | `R144-04` | `orq reserva renovar --status` | Pane `w1:p2` com agente/modelo `m1`, esforço `medium`, reserva ativa `<id>` | Trocar agente/modelo no mesmo pane via `orq reserva renovar <id> --geracao 1 --status exec --pane w1:p2 --papel implementacao --rodada 1 --contrato <json> --modelo m2 --esforco low` | Exit 0; mesma regra de `R144-03` aplicada na renovação com `--status` | Muda: estado persistido, `modelo_antes=m1` no diário e métricas de `m2`. Intacto: histórico de `m1` e reservas de outras US. | `TestRenovacaoTrocaAgenteMesmoPane` | `v2 (a1b2c3d): pass; comportamento paritário com orq us status` | `sucesso` |
 | `R144-05` | `orq us status` e `orq reserva renovar --status` | Pane `w1:p2` com `m1`, esforço `medium` | Omitir `--esforco` com mesmo agente (`--modelo m1`) e omitir `--esforco` na troca de agente (`--modelo m2`) nos dois comandos | Exit 0 nos dois caminhos; mesmo agente preserva `medium`; troca de agente não herda esforço incompatível de `m1` | Muda: apenas campos informados (ou esforço limpo/padrão do novo modelo na troca). Intacto: estado consistente, diário fiel e métricas sem valor espúrio. | `TestEsforcoOmitidoStatusERenovacao` | `v2 (a1b2c3d): pass; ambos caminhos preservam ou limpam conforme regra` | `sucesso` |
 | `R144-06` | `orq us status` e `orq reserva renovar --status` | Pane `w1:p2` com `m1` (`medium`), diário com `N` entradas | Controle inválido (ex.: `--esforco` ou `--contrato` recusado) seguido de ação válida no mesmo pane | 1ª chamada: exit != 0 (recusa); 2ª chamada: exit 0 | Na recusa — Intacto: estado persistido (`m1`/`medium`), diário (continua `N` entradas) e métricas sem alteração. Na ação válida — Muda: aplica normalmente sem resíduo da recusa. | `TestRecusaSeguidaDeAcaoValida` | `v2 (a1b2c3d): pass; recusa zero efeitos, acao valida aplicada` | `sucesso` |

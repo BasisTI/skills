@@ -34,9 +34,13 @@ modelo = Path(sys.argv[2])
 texto = modelo.read_text(encoding="utf-8")
 
 obrigatorios = [
-    "onda:",
-    "US:",
-    "ciclo:",
+    "## Cabeçalho (convenção do piloto)",
+    "```yaml",
+    "onda: 451",
+    "US: orq/154",
+    "ciclo: 1",
+    "id inteiro da onda na Central",
+    "ciclo da US na Central",
     "complexidade:",
     "fluxo:",
     "inicio:",
