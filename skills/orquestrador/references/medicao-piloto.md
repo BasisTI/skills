@@ -18,13 +18,15 @@ Ferramenta de leitura independente (`scripts/medir-piloto.py`) para comparar cus
 2. **Registro humano complementar `contrato-comportamento.md` (convenção do piloto):**
    - Arquivo na pasta de trabalho da US (`~/tmp/orquestrador/<projeto>/TG-<ref>/contrato-comportamento.md`).
    - **Não se confunde com o contrato JSON de execução** emitido por `scripts/selecionar-alias.py`.
-   - O script lê **apenas** o cabeçalho chave-valor até a primeira seção `## ` (sem parser genérico de Markdown):
+   - O script lê **apenas** o cabeçalho delimitado (sem parser genérico de Markdown e sem varrer o corpo):
+     - linhas `Chave: valor` antes da primeira seção `## `; **ou**
+     - quando o arquivo começa por H1 e explicações (como na matriz preenchida da US #154), exclusivamente a seção `## Cabeçalho` (ex.: `## Cabeçalho (convenção do piloto)`) com bloco cercado `yaml` ou linhas `Chave: valor`, parando imediatamente ao encerrar o bloco/seção:
      - `Onda`: inteiro positivo
-     - `US`: `<projeto>/<ref>` ou `<projeto> #<ref>`
+     - `US`: `<projeto>/<ref>`, `<projeto>#<ref>` ou `<projeto> #<ref>`
      - `Ciclo`: inteiro positivo
      - `Complexidade`: domínio fechado `simples`, `media` ou `alta`
      - `Fluxo`: domínio fechado `direto`, `roteiro` ou `antecipado`
-     - `Início` e `Fim`: início e fim da análise antecipada em **RFC3339 com fuso obrigatório** (ex.: `2026-12-17T10:00:00-03:00` ou `...Z`)
+     - `Início` e `Fim`: início e fim da análise antecipada em **RFC3339 com fuso obrigatório** (ex.: `2026-12-17T10:00:00-03:00` ou `...Z`); `fim` pode ficar vazio (`fim:`, `""`, `null`) em ciclo aberto, caso em que `planejamento_s` permanece `desconhecido` (sem inventar duração)
      - `Executor` e `Revisor`: papéis/modelos observados
    - Exemplo ilustrativo em [`assets/piloto-medicao-exemplo/contrato-comportamento.exemplo.md`](../assets/piloto-medicao-exemplo/contrato-comportamento.exemplo.md).
 3. **Complemento estruturado JSON (`--complemento <arq.json>`):**

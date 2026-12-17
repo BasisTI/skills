@@ -211,6 +211,90 @@ rc_comp=0
 python3 "$SCRIPT" --contrato-comportamento "$TMP/comp-invalida.md" --formato json >/dev/null 2>&1 || rc_comp=$?
 assert_eq "contrato: rejeita complexidade fora do domínio (rc=2)" "$rc_comp" "2"
 
+# 5b. Integração com matriz da US #154 (H1 + texto + ## Cabeçalho (convenção do piloto) com bloco yaml)
+cat >"$TMP/matriz-154.md" <<'EOF'
+# Contrato de Comportamento — US orq #154
+
+Este documento registra a matriz preenchida antes da implementação.
+Nota: texto explicativo no topo não deve interferir no cabeçalho delimitado.
+
+## Cabeçalho (convenção do piloto)
+
+```yaml
+onda: 451
+US: orq#154
+ciclo: 1
+complexidade: alta
+fluxo: antecipado
+inicio: 2026-12-17T10:00:00-03:00
+fim: 2026-12-17T10:20:00-03:00
+executor: gemini-4-neon-medium
+revisor: gpt-6.3-astra
+```
+
+## Matriz de cenários (corpo que NÃO deve ser varrido)
+
+onda: 999
+fluxo: direto
+fim: 2026-12-17T12:00:00-03:00
+EOF
+OUT_M154=$(python3 "$SCRIPT" --contrato-comportamento "$TMP/matriz-154.md" --formato json)
+assert_eq "matriz #154: onda = 451 (corpo ignorado)" "$(jq -r '.ciclos[0].onda_id' <<<"$OUT_M154")" "451"
+assert_eq "matriz #154: US = orq/154" "$(jq -r '.ciclos[0].us' <<<"$OUT_M154")" "orq/154"
+assert_eq "matriz #154: fluxo = antecipado (corpo ignorado)" "$(jq -r '.ciclos[0].fluxo' <<<"$OUT_M154")" "antecipado"
+assert_eq "matriz #154: planejamento_s = 1200s (20m)" "$(jq -r '.ciclos[0].tempos_s.planejamento_s' <<<"$OUT_M154")" "1200"
+assert_eq "matriz #154: executor extraído" "$(jq -r '.ciclos[0].papeis.executor' <<<"$OUT_M154")" "gemini-4-neon-medium"
+assert_eq "matriz #154: revisor extraído" "$(jq -r '.ciclos[0].papeis.revisor' <<<"$OUT_M154")" "gpt-6.3-astra"
+
+# 5c. Matriz com fim vazio (ciclo aberto) — não inventa duração
+cat >"$TMP/matriz-aberta.md" <<'EOF'
+# Contrato de Comportamento — Ciclo Aberto
+
+Explicação inicial antes do cabeçalho.
+
+## Cabeçalho (convenção do piloto)
+
+```yaml
+onda: 451
+US: orq#154
+ciclo: 1
+complexidade: alta
+fluxo: antecipado
+inicio: 2026-12-17T10:00:00-03:00
+fim:
+executor: gemini-4-neon-medium
+revisor: gpt-6.3-astra
+```
+
+## Corpo
+Texto livre.
+EOF
+OUT_ABERTA=$(python3 "$SCRIPT" --contrato-comportamento "$TMP/matriz-aberta.md" --formato json)
+assert_eq "matriz aberta: analise_antecipada.inicio preservado" "$(jq -r '.ciclos[0].analise_antecipada.inicio' <<<"$OUT_ABERTA")" "2026-12-17T10:00:00-03:00"
+assert_eq "matriz aberta: analise_antecipada.fim = null" "$(jq -r '.ciclos[0].analise_antecipada.fim' <<<"$OUT_ABERTA")" "null"
+assert_eq "matriz aberta: planejamento_s = null (sem inventar duração)" "$(jq -r '.ciclos[0].tempos_s.planejamento_s' <<<"$OUT_ABERTA")" "null"
+assert_eq "matriz aberta: lacuna analise_antecipada_em_aberto" "$(jq -r '.ciclos[0].lacunas | index("analise_antecipada_em_aberto") != null' <<<"$OUT_ABERTA")" "true"
+
+# 5d. Matriz com fim preenchido sem início — rejeita com rc=2
+cat >"$TMP/matriz-fim-sem-inicio.md" <<'EOF'
+# Contrato
+
+## Cabeçalho (convenção do piloto)
+
+```yaml
+onda: 451
+US: orq#154
+ciclo: 1
+complexidade: alta
+fluxo: antecipado
+inicio:
+fim: 2026-12-17T10:20:00-03:00
+```
+EOF
+rc_fsi=0
+python3 "$SCRIPT" --contrato-comportamento "$TMP/matriz-fim-sem-inicio.md" --formato json >/dev/null 2>&1 || rc_fsi=$?
+assert_eq "matriz: rejeita fim sem início (rc=2)" "$rc_fsi" "2"
+
 # 6. Comparação entre fluxos e hipótese do piloto (amostra insuficiente, suportada e não suportada)
 cat >"$TMP/hip-met.json" <<'EOF'
 {

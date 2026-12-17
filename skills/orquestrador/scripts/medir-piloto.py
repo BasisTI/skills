@@ -46,8 +46,10 @@ RFC3339_RE = re.compile(
 )
 US_PAR_RE = re.compile(r"^\s*([a-z0-9][a-z0-9._-]*)\s*(?:/|#|\s+#)\s*(?:tg-)?([0-9]+)\s*$", re.IGNORECASE)
 CAMPO_CONTRATO_RE = re.compile(
-    r"^\s*(?:[-*]\s*)?(?:\*\*)?([^:*#][^:]*?)(?:\*\*)?\s*:\s*(?:\*\*)?\s*(.+?)\s*$"
+    r"^\s*(?:[-*]\s*)?(?:\*\*)?([^:*#][^:]*?)(?:\*\*)?\s*:\s*(?:\*\*)?\s*(.*?)\s*$"
 )
+CERCA_YAML_INICIO_RE = re.compile(r"^\s*```(?:ya?ml)?\s*$", re.IGNORECASE)
+CERCA_FIM_RE = re.compile(r"^\s*```\s*$")
 
 CHAVES_CONTRATO_MAPA = {
     "onda": "onda",
@@ -195,25 +197,22 @@ def ler_json(caminho: Path) -> Any:
         raise ErroEntrada(f"JSON inválido em {caminho}: {exc}") from exc
 
 
-def ler_contrato_comportamento(caminho: Path) -> dict[str, Any]:
-    """Lê apenas o cabeçalho chave-valor da convenção `contrato-comportamento.md`.
+def limpar_valor_contrato(bruto: str) -> str:
+    val = bruto.strip()
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"', "`"):
+        val = val[1:-1].strip()
+    else:
+        val = val.strip("`").strip()
+    if val.lower() in ("null", "~"):
+        return ""
+    return val
 
-    Não implementa parser genérico de Markdown: lê linhas `Chave: valor` até a primeira
-    seção `## `, valida domínios fechados e exige RFC3339 com fuso em início/fim.
-    """
-    try:
-        linhas = caminho.read_text(encoding="utf-8").splitlines()
-    except FileNotFoundError as exc:
-        raise ErroEntrada(f"contrato-comportamento não encontrado: {caminho}") from exc
 
+def extrair_campos_linhas(linhas: list[str], caminho: Path) -> dict[str, str]:
     campos: dict[str, str] = {}
     for linha in linhas:
         strip = linha.strip()
-        if not strip:
-            continue
-        if strip.startswith("## "):
-            break
-        if strip.startswith("# "):
+        if not strip or strip.startswith("#"):
             continue
         m = CAMPO_CONTRATO_RE.match(linha)
         if not m:
@@ -224,10 +223,73 @@ def ler_contrato_comportamento(caminho: Path) -> dict[str, Any]:
             continue
         if destino in campos:
             raise ErroEntrada(f"campo {destino!r} repetido em {caminho}")
-        campos[destino] = m.group(2).strip().strip("`")
+        campos[destino] = limpar_valor_contrato(m.group(2))
+    return campos
+
+
+def ler_contrato_comportamento(caminho: Path) -> dict[str, Any]:
+    """Lê apenas o cabeçalho chave-valor da convenção `contrato-comportamento.md`.
+
+    Não implementa parser genérico de Markdown nem varre o corpo do documento:
+    1) aceita linhas `Chave: valor` antes da primeira seção `## `; ou
+    2) se não houver campos antes da primeira seção `## `, lê exclusivamente a seção
+       `## Cabeçalho...` (incluindo bloco cercado `yaml` delimitado) e para ao sair dela.
+    Valida domínios fechados, exige RFC3339 com fuso em início/fim e aceita `fim` vazio
+    para ciclo aberto sem inventar duração.
+    """
+    try:
+        linhas = caminho.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError as exc:
+        raise ErroEntrada(f"contrato-comportamento não encontrado: {caminho}") from exc
+
+    linhas_topo: list[str] = []
+    idx_h2_cabecalho: int | None = None
+    for idx, linha in enumerate(linhas):
+        strip = linha.strip()
+        if strip.startswith("## "):
+            titulo_h2 = normalizar_chave(strip[3:])
+            if titulo_h2.startswith("cabecalho"):
+                idx_h2_cabecalho = idx
+            break
+        if strip.startswith("# "):
+            continue
+        linhas_topo.append(linha)
+
+    campos = extrair_campos_linhas(linhas_topo, caminho)
+
+    if not campos:
+        # Procura exclusivamente a primeira seção `## Cabeçalho...` (sem varrer o corpo de outras seções)
+        if idx_h2_cabecalho is None:
+            for idx, linha in enumerate(linhas):
+                strip = linha.strip()
+                if strip.startswith("## ") and normalizar_chave(strip[3:]).startswith("cabecalho"):
+                    idx_h2_cabecalho = idx
+                    break
+        if idx_h2_cabecalho is not None:
+            bloco_secao: list[str] = []
+            bloco_yaml: list[str] = []
+            em_yaml = False
+            viu_yaml = False
+            for linha in linhas[idx_h2_cabecalho + 1 :]:
+                strip = linha.strip()
+                if not em_yaml and strip.startswith("## "):
+                    break
+                if not em_yaml and CERCA_YAML_INICIO_RE.match(linha):
+                    em_yaml = True
+                    viu_yaml = True
+                    continue
+                if em_yaml:
+                    if CERCA_FIM_RE.match(linha):
+                        break
+                    bloco_yaml.append(linha)
+                else:
+                    bloco_secao.append(linha)
+            campos = extrair_campos_linhas(
+                bloco_yaml if viu_yaml else bloco_secao, caminho
+            )
 
     obrigatorios = ("onda", "us", "ciclo", "complexidade", "fluxo")
-    faltando = [k for k in obrigatorios if k not in campos]
+    faltando = [k for k in obrigatorios if not campos.get(k)]
     if faltando:
         raise ErroEntrada(
             f"contrato-comportamento {caminho} sem campos obrigatórios: {', '.join(faltando)}"
@@ -247,21 +309,24 @@ def ler_contrato_comportamento(caminho: Path) -> dict[str, Any]:
     complexidade = normalizar_complexidade(campos["complexidade"])
     fluxo = normalizar_fluxo(campos["fluxo"])
 
-    inicio_raw = campos.get("inicio")
-    fim_raw = campos.get("fim")
+    inicio_raw = campos.get("inicio") or ""
+    fim_raw = campos.get("fim") or ""
     analise_intervalo = None
-    if inicio_raw or fim_raw:
-        if not (inicio_raw and fim_raw):
-            raise ErroEntrada(
-                f"contrato-comportamento {caminho}: informe início e fim juntos (com fuso RFC3339)"
-            )
+    if fim_raw and not inicio_raw:
+        raise ErroEntrada(
+            f"contrato-comportamento {caminho}: fim informado sem início (com fuso RFC3339)"
+        )
+    if inicio_raw:
         dt_ini = parse_rfc3339(inicio_raw, "inicio")
-        dt_fim = parse_rfc3339(fim_raw, "fim")
-        if dt_fim < dt_ini:
-            raise ErroEntrada(
-                f"contrato-comportamento {caminho}: fim anterior ao início"
-            )
-        analise_intervalo = {"inicio": inicio_raw, "fim": fim_raw}
+        if fim_raw:
+            dt_fim = parse_rfc3339(fim_raw, "fim")
+            if dt_fim < dt_ini:
+                raise ErroEntrada(
+                    f"contrato-comportamento {caminho}: fim anterior ao início"
+                )
+            analise_intervalo = {"inicio": inicio_raw, "fim": fim_raw}
+        else:
+            analise_intervalo = {"inicio": inicio_raw, "fim": None}
 
     registro: dict[str, Any] = {
         "onda_id": onda_id,
@@ -396,19 +461,29 @@ def carregar_complementos(
 
         analise = item.get("analise_antecipada")
         if isinstance(analise, dict) and (analise.get("inicio") or analise.get("fim")):
-            if not (analise.get("inicio") and analise.get("fim")):
+            ini_str = str(analise.get("inicio") or "").strip()
+            fim_str = str(analise.get("fim") or "").strip()
+            if fim_str and not ini_str:
                 raise ErroEntrada(
-                    f"analise_antecipada incompleta para {us} c{ciclo}: informe inicio e fim"
+                    f"analise_antecipada inválida para {us} c{ciclo}: fim informado sem inicio"
                 )
-            ini = parse_rfc3339(str(analise["inicio"]), "analise_antecipada.inicio")
-            fim = parse_rfc3339(str(analise["fim"]), "analise_antecipada.fim")
-            if fim < ini:
-                raise ErroEntrada(f"analise_antecipada com fim anterior ao início em {us} c{ciclo}")
-            atual["analise_antecipada"] = {
-                "inicio": str(analise["inicio"]),
-                "fim": str(analise["fim"]),
-            }
-            atual["intervalos"]["planejamento"].append((ini, fim))
+            ini = parse_rfc3339(ini_str, "analise_antecipada.inicio")
+            if fim_str:
+                fim = parse_rfc3339(fim_str, "analise_antecipada.fim")
+                if fim < ini:
+                    raise ErroEntrada(
+                        f"analise_antecipada com fim anterior ao início em {us} c{ciclo}"
+                    )
+                atual["analise_antecipada"] = {
+                    "inicio": ini_str,
+                    "fim": fim_str,
+                }
+                atual["intervalos"]["planejamento"].append((ini, fim))
+            else:
+                atual["analise_antecipada"] = {
+                    "inicio": ini_str,
+                    "fim": None,
+                }
 
         papeis = item.get("papeis")
         if isinstance(papeis, dict):
@@ -841,8 +916,12 @@ def consolidar_medicao(
             lacunas.append("complexidade_desconhecida")
         if fluxo is None:
             lacunas.append("fluxo_desconhecido")
-        if fluxo == "antecipado" and not comp.get("analise_antecipada"):
-            lacunas.append("analise_antecipada_sem_inicio_fim")
+        if fluxo == "antecipado":
+            analise_obs = comp.get("analise_antecipada")
+            if not analise_obs:
+                lacunas.append("analise_antecipada_sem_inicio_fim")
+            elif analise_obs.get("fim") is None:
+                lacunas.append("analise_antecipada_em_aberto")
         if not ciclo_completo:
             lacunas.append("ciclo_incompleto")
         if tempo_decorrido_s is None:
@@ -1171,9 +1250,11 @@ def renderizar_markdown(relatorio: dict[str, Any]) -> str:
     ]
     for c in relatorio["ciclos"]:
         analise = c.get("analise_antecipada")
-        analise_txt = (
-            f"{analise['inicio']} → {analise['fim']}" if analise else "desconhecido"
-        )
+        if analise:
+            fim_txt = analise["fim"] if analise.get("fim") else "em aberto"
+            analise_txt = f"{analise['inicio']} → {fim_txt}"
+        else:
+            analise_txt = "desconhecido"
         papeis_txt = (
             ", ".join(f"{k}={v}" for k, v in sorted(c["papeis"].items()))
             if c["papeis"]
