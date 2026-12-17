@@ -28,6 +28,7 @@ Ferramenta de leitura independente (`scripts/medir-piloto.py`) para comparar cus
      - `Fluxo`: domínio fechado `direto`, `roteiro` ou `antecipado`
      - `Início` e `Fim`: início e fim da análise antecipada em **RFC3339 com fuso obrigatório** (ex.: `2026-12-17T10:00:00-03:00` ou `...Z`); `fim` pode ficar vazio (`fim:`, `""`, `null`) em ciclo aberto, caso em que `planejamento_s` permanece `desconhecido` (sem inventar duração)
      - `Executor` e `Revisor`: papéis/modelos observados
+     - `PR` / `MR` (opcional): URL ou link Markdown `[repo#N](url)` da PR/MR, extraída e canonicalizada em `prs_observadas` (complementável por `prs` no JSON para múltiplas PRs)
    - Exemplo ilustrativo em [`assets/piloto-medicao-exemplo/contrato-comportamento.exemplo.md`](../assets/piloto-medicao-exemplo/contrato-comportamento.exemplo.md).
 3. **Complemento estruturado JSON (`--complemento <arq.json>`):**
    - Permite informar, sem tocar na Central: `complexidade`, `fluxo`, `analise_antecipada` (`{inicio, fim}` em RFC3339 com fuso), `papeis`, intervalos adicionais por fase (`planejamento`, `execucao`, `revisao`, `ci`, `espera_humana`, `cota`) ou `tempos_s`, `defeitos_pos_aprovacao` e `pos_aprovacao_verificada: true`, `regressoes_extra` e `prs`.
@@ -39,7 +40,8 @@ Ferramenta de leitura independente (`scripts/medir-piloto.py`) para comparar cus
 - **Deduplicação de revisões corrigidas:** múltiplas entradas da mesma `(us, ciclo, rodada)` são consolidadas numa única rodada, prevalecendo a mais recente (`atualizada_em`, `registrada_em`, `id`).
 - **Retries de CI não inflam rodadas de código:** devoluções puras de `ci` com `0/0/0` achados e eventos `ci.retry`/`ci.reexecutado` do diário ficam em `retries_ci_ignorados`, preservando `rodadas_codigo`.
 - **Aprovação parcial e PRs canônicas:** URLs de PR são canonicalizadas (`https`, host minúsculo sem porta padrão `:443`/`:80` e sem ponto terminal, caminho sem barra final/query). Aprovar uma PR enquanto outra PR da mesma US/ciclo segue devolvida marca `aprovacao_parcial: true` e não fecha o ciclo.
-- **União de intervalos:** intervalos simultâneos ou sobrepostos de planejamento, execução, revisão, CI, espera humana e cota são mesclados em UTC antes da soma, evitando dupla contagem.
+- **União de intervalos e separação de tempos:** intervalos simultâneos ou sobrepostos de planejamento, execução, revisão, CI, espera humana e cota são mesclados em UTC antes da soma. `espera_humana_s` usa estritamente o intervalo até a resposta humana (`resposta_s` da Central ou complemento identificado), sem incluir `pos_resposta_ate_retomada_s` nem bloqueios exclusivos de CI. `caminho_critico_s` (união dos intervalos ativos medidos pela Central) é mantido separado de `tempo_decorrido_s` (tempo wall-clock comprovado pelo diário `us.status` do mesmo ciclo ou pelo complemento).
+- **Cobertura de recorrência e elegibilidade da amostra:** quando há devoluções sem registro correspondente em `us recorrencia` (nem verificação complementar), `classes_recorrentes` e `regressoes` ficam `desconhecido` com lacuna `recorrencia_sem_cobertura` (nunca exibidos como `0` comprovado). Na avaliação da hipótese do piloto, o denominador exige **5 US distintas efetivamente medidas** (cadastros sem rodadas e reaberturas da mesma US não inflam a amostra) e verificação pós-aprovação completa.
 - **Ciclos incompletos e lacunas:** ciclos com `ciclo_completo: false` ou despacho/revisão/bloqueio em aberto têm `tempo_decorrido_s = null` (`desconhecido`) e não entram na mediana de tempo decorrido de ciclos completos. Qualquer fase sem evidência ou pós-aprovação não verificada é marcada explicitamente como `desconhecido` (nunca inventada como zero).
 
 ## Procedimento reproduzível
@@ -57,8 +59,10 @@ O comando reproduz as 21, 17 e 14 rodadas de `orq/143`, `orq/144` e `orq/145`, 4
 ### 2. Medir ondas reais da Central (somente leitura) com registros do piloto
 
 ```bash
-python3 scripts/medir-piloto.py --coletar-orq --onda 435 --onda 436 --onda 451 --us orq/143 --us orq/144 --us orq/145 --complemento /caminho/complemento.json --contrato-comportamento /caminho/contrato-comportamento.md --saida-md /caminho/relatorio-piloto.md --saida-json /caminho/relatorio-piloto.json
+python3 scripts/medir-piloto.py --coletar-orq --onda 435 --onda 436 --onda 451 --us orq/143 --us orq/144 --us orq/145 --us orq/154 --complemento /caminho/complemento.json --contrato-comportamento /caminho/contrato-comportamento.md --saida-md /caminho/relatorio-piloto.md --saida-json /caminho/relatorio-piloto.json
 ```
+
+> **Atenção ao filtro `--us`:** quando informado, `--us` restringe **todas** as fontes (Central, `--complemento` e `--contrato-comportamento`). Inclua explicitamente cada US do piloto cujo `contrato-comportamento.md` for passado (como `--us orq/154` acima), ou omita `--us` para incluir todas as US das ondas consultadas.
 
 ### 3. Executar a suíte de testes isolados
 

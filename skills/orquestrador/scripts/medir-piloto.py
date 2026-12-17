@@ -4,7 +4,7 @@
 Ferramenta de leitura independente. Não altera a API nem o banco da Central (`orq`).
 Lê saídas JSON de `orq metricas`, `orq us recorrencia` e `orq diario` (de arquivos ou por
 consulta exclusivamente de leitura via CLI `orq`) e combina com registros complementares
-(JSON estruturado e/ou cabeçalho chave-valor estrito de `contrato-comportamento.md`).
+(JSON estruturado e/ou cabeçalho delimitado de `contrato-comportamento.md`).
 
 Uso:
   medir-piloto.py --metricas <arq.json> [...] [--diario <arq.json> ...] [--recorrencia <arq.json> ...]
@@ -44,12 +44,15 @@ HIPOTESE_MEDIANA_MAX_RODADAS = 4
 RFC3339_RE = re.compile(
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$"
 )
-US_PAR_RE = re.compile(r"^\s*([a-z0-9][a-z0-9._-]*)\s*(?:/|#|\s+#)\s*(?:tg-)?([0-9]+)\s*$", re.IGNORECASE)
+US_PAR_RE = re.compile(
+    r"^\s*([a-z0-9][a-z0-9._-]*)\s*(?:/|#|\s+#)\s*(?:tg-)?([0-9]+)\s*$", re.IGNORECASE
+)
 CAMPO_CONTRATO_RE = re.compile(
     r"^\s*(?:[-*]\s*)?(?:\*\*)?([^:*#][^:]*?)(?:\*\*)?\s*:\s*(?:\*\*)?\s*(.*?)\s*$"
 )
 CERCA_YAML_INICIO_RE = re.compile(r"^\s*```(?:ya?ml)?\s*$", re.IGNORECASE)
 CERCA_FIM_RE = re.compile(r"^\s*```\s*$")
+PR_URL_EXTRATOR_RE = re.compile(r"https?://[^\s)\]>\"'`]+", re.IGNORECASE)
 
 CHAVES_CONTRATO_MAPA = {
     "onda": "onda",
@@ -70,6 +73,12 @@ CHAVES_CONTRATO_MAPA = {
     "fim da analise antecipada": "fim",
     "executor": "executor",
     "revisor": "revisor",
+    "pr": "pr",
+    "mr": "pr",
+    "prs": "pr",
+    "mrs": "pr",
+    "pull request": "pr",
+    "merge request": "pr",
 }
 
 
@@ -150,6 +159,17 @@ def canonicalizar_pr_url(url: str) -> str:
         netloc = host
     caminho = partes.path.rstrip("/").lower()
     return f"https://{netloc}{caminho}"
+
+
+def extrair_prs_texto(valor: str) -> list[str]:
+    urls: list[str] = []
+    vistos: set[str] = set()
+    for bruto in PR_URL_EXTRATOR_RE.findall(valor):
+        c = canonicalizar_pr_url(bruto.rstrip(".,;"))
+        if c and c not in vistos:
+            vistos.add(c)
+            urls.append(c)
+    return urls
 
 
 def uniao_intervalos_segundos(intervalos: list[tuple[datetime, datetime]]) -> int | None:
@@ -235,7 +255,7 @@ def ler_contrato_comportamento(caminho: Path) -> dict[str, Any]:
     2) se não houver campos antes da primeira seção `## `, lê exclusivamente a seção
        `## Cabeçalho...` (incluindo bloco cercado `yaml` delimitado) e para ao sair dela.
     Valida domínios fechados, exige RFC3339 com fuso em início/fim e aceita `fim` vazio
-    para ciclo aberto sem inventar duração.
+    para ciclo aberto sem inventar duração. Também lê URLs do campo `pr`/`mr` no cabeçalho.
     """
     try:
         linhas = caminho.read_text(encoding="utf-8").splitlines()
@@ -247,8 +267,7 @@ def ler_contrato_comportamento(caminho: Path) -> dict[str, Any]:
     for idx, linha in enumerate(linhas):
         strip = linha.strip()
         if strip.startswith("## "):
-            titulo_h2 = normalizar_chave(strip[3:])
-            if titulo_h2.startswith("cabecalho"):
+            if normalizar_chave(strip[3:]).startswith("cabecalho"):
                 idx_h2_cabecalho = idx
             break
         if strip.startswith("# "):
@@ -258,7 +277,6 @@ def ler_contrato_comportamento(caminho: Path) -> dict[str, Any]:
     campos = extrair_campos_linhas(linhas_topo, caminho)
 
     if not campos:
-        # Procura exclusivamente a primeira seção `## Cabeçalho...` (sem varrer o corpo de outras seções)
         if idx_h2_cabecalho is None:
             for idx, linha in enumerate(linhas):
                 strip = linha.strip()
@@ -345,6 +363,10 @@ def ler_contrato_comportamento(caminho: Path) -> dict[str, Any]:
         papeis["revisor"] = campos["revisor"]
     if papeis:
         registro["papeis"] = papeis
+    if campos.get("pr"):
+        prs = extrair_prs_texto(campos["pr"])
+        if prs:
+            registro["prs"] = prs
     return registro
 
 
@@ -368,12 +390,7 @@ def parse_intervalos_lista(itens: Any, campo: str) -> list[tuple[datetime, datet
 def executar_orq_leitura(orq_bin: str, args: list[str]) -> Any:
     cmd = [orq_bin, *args, "--output", "json"]
     try:
-        proc = subprocess.run(
-            cmd,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
+        proc = subprocess.run(cmd, check=False, capture_output=True, text=True)
     except FileNotFoundError as exc:
         raise RuntimeError(f"binário orq não encontrado: {orq_bin}") from exc
     if proc.returncode != 0:
@@ -433,6 +450,7 @@ def carregar_complementos(
                 "analise_antecipada": None,
                 "papeis": {},
                 "intervalos": {
+                    "tempo_decorrido": [],
                     "planejamento": [],
                     "execucao": [],
                     "revisao": [],
@@ -443,6 +461,7 @@ def carregar_complementos(
                 "tempos_s": {},
                 "defeitos_pos_aprovacao": None,
                 "pos_aprovacao_verificada": False,
+                "recorrencia_verificada": False,
                 "regressoes_extra": 0,
                 "prs_complemento": set(),
                 "observacoes": [],
@@ -474,16 +493,10 @@ def carregar_complementos(
                     raise ErroEntrada(
                         f"analise_antecipada com fim anterior ao início em {us} c{ciclo}"
                     )
-                atual["analise_antecipada"] = {
-                    "inicio": ini_str,
-                    "fim": fim_str,
-                }
+                atual["analise_antecipada"] = {"inicio": ini_str, "fim": fim_str}
                 atual["intervalos"]["planejamento"].append((ini, fim))
             else:
-                atual["analise_antecipada"] = {
-                    "inicio": ini_str,
-                    "fim": None,
-                }
+                atual["analise_antecipada"] = {"inicio": ini_str, "fim": None}
 
         papeis = item.get("papeis")
         if isinstance(papeis, dict):
@@ -521,13 +534,16 @@ def carregar_complementos(
             atual["pos_aprovacao_verificada"] = True
         if item.get("pos_aprovacao_verificada") is True:
             atual["pos_aprovacao_verificada"] = True
+        if item.get("recorrencia_verificada") is True:
+            atual["recorrencia_verificada"] = True
         if item.get("regressoes_extra") is not None:
             atual["regressoes_extra"] += int(item["regressoes_extra"])
+            atual["recorrencia_verificada"] = True
         if isinstance(item.get("prs"), list):
             for pr in item["prs"]:
-                c = canonicalizar_pr_url(str(pr))
-                if c:
-                    atual["prs_complemento"].add(c)
+                for c in extrair_prs_texto(str(pr)) or [canonicalizar_pr_url(str(pr))]:
+                    if c:
+                        atual["prs_complemento"].add(c)
         if item.get("observacao"):
             atual["observacoes"].append(str(item["observacao"]))
         if item.get("origem"):
@@ -556,6 +572,51 @@ def carregar_complementos(
     return mapa
 
 
+def extrair_decorrido_diario(
+    eventos: list[dict[str, Any]],
+) -> dict[tuple[str, int], int]:
+    """Calcula tempo decorrido wall-clock por `(us, ciclo)` a partir de `us.status` no diário.
+
+    Considera apenas ciclos fechados (início ativo `plan`/`exec`/`rev` até `done`) do mesmo ciclo,
+    separando reaberturas em ciclos distintos. Não substitui nem inventa duração em ciclos abertos.
+    """
+    por_us: dict[str, list[tuple[datetime, int, dict[str, Any]]]] = {}
+    for ev in eventos:
+        if ev.get("tipo") != "us.status":
+            continue
+        us_raw = ev.get("us")
+        ts_raw = ev.get("ts")
+        if not us_raw or not ts_raw:
+            continue
+        try:
+            us = normalizar_us(str(us_raw))
+            dt = parse_rfc3339(str(ts_raw), "diario.ts")
+        except ErroEntrada:
+            continue
+        por_us.setdefault(us, []).append((dt, int(ev.get("id") or 0), ev))
+
+    resultado: dict[tuple[str, int], int] = {}
+    for us, lista in por_us.items():
+        lista.sort(key=lambda item: (item[0], item[1]))
+        ciclo_idx = 1
+        inicio_ciclo: datetime | None = None
+        for dt, _, ev in lista:
+            det = ev.get("detalhe") if isinstance(ev.get("detalhe"), dict) else {}
+            para = str(det.get("para") or det.get("status") or "").strip().lower()
+            de = str(det.get("de") or "").strip().lower()
+            if para in ("plan", "exec", "rev") or (de == "wait" and para and para != "wait"):
+                if inicio_ciclo is None:
+                    inicio_ciclo = dt
+            elif para == "done":
+                if inicio_ciclo is not None and dt >= inicio_ciclo:
+                    resultado[(us, ciclo_idx)] = int(
+                        round((dt - inicio_ciclo).total_seconds())
+                    )
+                    inicio_ciclo = None
+                    ciclo_idx += 1
+    return resultado
+
+
 def consolidar_medicao(
     metricas_lista: list[dict[str, Any]],
     recorrencias_lista: list[dict[str, Any]],
@@ -572,7 +633,6 @@ def consolidar_medicao(
     ondas_por_ciclo: dict[tuple[str, int], int] = {}
     us_rodadas_fallback: dict[tuple[str, int], dict[str, Any]] = {}
     ciclos_central: dict[tuple[str, int], dict[str, Any]] = {}
-    por_classe_central: list[dict[str, Any]] = []
 
     for met in metricas_lista:
         for rev in met.get("revisoes") or []:
@@ -585,7 +645,9 @@ def consolidar_medicao(
                 ondas_por_ciclo[(us, ciclo)] = int(rev["onda_id"])
             chave = (us, ciclo, rodada)
             existente = revisoes_por_chave.get(chave)
-            if existente is None or chave_ordenacao_revisao(rev) >= chave_ordenacao_revisao(existente):
+            if existente is None or chave_ordenacao_revisao(rev) >= chave_ordenacao_revisao(
+                existente
+            ):
                 revisoes_por_chave[chave] = dict(rev, us=us, ciclo=ciclo, rodada=rodada)
 
         for ur in met.get("us_rodadas") or []:
@@ -597,7 +659,6 @@ def consolidar_medicao(
             us = normalizar_us(str(cyc.get("us") or f"{cyc.get('projeto')}/{cyc.get('ref')}"))
             ciclo = int(cyc.get("ciclo") or 1)
             existente = ciclos_central.get((us, ciclo))
-            # Se a mesma US/ciclo aparecer em múltiplos arquivos, prefere o que tem mais eventos/completo
             if existente is None or (
                 bool(cyc.get("ciclo_completo")),
                 int(cyc.get("eventos") or 0),
@@ -607,15 +668,13 @@ def consolidar_medicao(
             ):
                 ciclos_central[(us, ciclo)] = dict(cyc, us=us, ciclo=ciclo)
 
-        for pc in met.get("por_classe") or []:
-            por_classe_central.append(pc)
-
     # 2. Consolidar recorrências (achados, avaliações, prs_aprovadas, decisões) com deduplicação
     achados_unicos: dict[tuple[str, int, int, str, str, str], dict[str, Any]] = {}
     avaliacoes_por_chave: dict[tuple[str, int, str, str], dict[str, Any]] = {}
     prs_aprovadas_por_ciclo: dict[tuple[str, int], dict[str, dict[str, Any]]] = {}
     prs_observadas_por_ciclo: dict[tuple[str, int], set[str]] = {}
     decisoes_por_ciclo: dict[tuple[str, int], set[tuple[str, str, int]]] = {}
+    ciclos_com_registro_recorrencia: set[tuple[str, int]] = set()
 
     for rec in recorrencias_lista:
         for ach in rec.get("achados") or []:
@@ -629,6 +688,7 @@ def consolidar_medicao(
                 ondas_por_ciclo.setdefault((us, ciclo), int(ach["onda_id"]))
             if pr:
                 prs_observadas_por_ciclo.setdefault((us, ciclo), set()).add(pr)
+            ciclos_com_registro_recorrencia.add((us, ciclo))
             chave_ach = (us, ciclo, rodada, pr, classe, variante)
             achados_unicos[chave_ach] = dict(
                 ach, us=us, ciclo=ciclo, rodada=rodada, pr_url=pr, classe_causa=classe
@@ -644,6 +704,7 @@ def consolidar_medicao(
             classe = str(av.get("classe_causa") or "").strip().lower()
             if pr:
                 prs_observadas_por_ciclo.setdefault((us, ciclo), set()).add(pr)
+            ciclos_com_registro_recorrencia.add((us, ciclo))
             chave_av = (us, ciclo, pr, classe)
             prev = avaliacoes_por_chave.get(chave_av)
             if prev is None or int(av.get("ocorrencias_rodadas") or 0) >= int(
@@ -676,24 +737,21 @@ def consolidar_medicao(
             seq = int(dec.get("sequencia") or 1)
             if pr:
                 prs_observadas_por_ciclo.setdefault((us, ciclo), set()).add(pr)
+            ciclos_com_registro_recorrencia.add((us, ciclo))
             decisoes_por_ciclo.setdefault((us, ciclo), set()).add((pr, classe, seq))
 
-    # 3. Consolidar diário (somente eventos relevantes deduplicados por id/ts/tipo, ex.: cota/retries CI/papéis)
+    # 3. Consolidar diário deduplicado por (id, ts, us, tipo)
     eventos_diario_unicos: dict[tuple[Any, ...], dict[str, Any]] = {}
     for lista_ev in diarios_lista:
         for ev in lista_ev or []:
-            chave_ev = (
-                ev.get("id"),
-                ev.get("ts"),
-                ev.get("us"),
-                ev.get("tipo"),
-            )
+            chave_ev = (ev.get("id"), ev.get("ts"), ev.get("us"), ev.get("tipo"))
             eventos_diario_unicos[chave_ev] = ev
 
     diario_retries_ci: dict[str, int] = {}
     diario_cota_eventos: dict[str, list[dict[str, Any]]] = {}
     diario_papeis: dict[str, dict[str, str]] = {}
     diario_ondas: dict[str, int] = {}
+    diario_decorrido = extrair_decorrido_diario(list(eventos_diario_unicos.values()))
 
     for ev in eventos_diario_unicos.values():
         us_raw = ev.get("us")
@@ -749,7 +807,6 @@ def consolidar_medicao(
         complexidade = comp.get("complexidade")
         fluxo = comp.get("fluxo")
 
-        # Aplicar filtros
         if filtro_us and us not in filtro_us:
             continue
         if filtro_projetos and projeto not in filtro_projetos:
@@ -774,7 +831,9 @@ def consolidar_medicao(
         rodadas_codigo = rodadas_totais - retries_ci_revisao
         devolucoes = sum(1 for r in revs if r.get("resultado") == "devolvida")
         devolucoes_codigo = sum(
-            1 for r in revs if r.get("resultado") == "devolvida" and not eh_retry_ci_puro(r)
+            1
+            for r in revs
+            if r.get("resultado") == "devolvida" and not eh_retry_ci_puro(r)
         )
         aprovacoes_revisao = sum(1 for r in revs if r.get("resultado") == "aprovada")
         causas_retorno: dict[str, int] = {}
@@ -786,7 +845,6 @@ def consolidar_medicao(
             if r.get("modelo"):
                 modelos_revisao.add(str(r["modelo"]))
 
-        # Fallback controlado caso `revisoes` não tenha vindo no recorte, apenas `us_rodadas`
         if rodadas_totais == 0 and (us, ciclo) in us_rodadas_fallback:
             ur = us_rodadas_fallback[(us, ciclo)]
             rodadas_totais = int(ur.get("rodadas") or 0)
@@ -819,7 +877,7 @@ def consolidar_medicao(
         else:
             aprovacao_parcial = False
 
-        # Classes recorrentes por PR, regressões e falsos aceites
+        # Classes recorrentes por PR, regressões, falsos aceites e cobertura de recorrência (S1)
         classes_rodadas: dict[tuple[str, str], set[int]] = {}
         regressoes_central = 0
         falsos_aceites_central = 0
@@ -848,19 +906,35 @@ def consolidar_medicao(
             for (pr, cl), n in sorted(classes_ocorrencias.items())
             if n >= 2
         ]
-        regressoes = regressoes_central + int(comp.get("regressoes_extra") or 0)
+
+        recorrencia_coberta = bool(
+            (us, ciclo) in ciclos_com_registro_recorrencia
+            or comp.get("recorrencia_verificada")
+            or (rodadas_totais > 0 and devolucoes == 0)
+        )
+        if recorrencia_coberta:
+            classes_recorrentes_val: int | None = len(classes_recorrentes_detalhe)
+            regressoes_val: int | None = regressoes_central + int(
+                comp.get("regressoes_extra") or 0
+            )
+        else:
+            classes_recorrentes_val = None
+            regressoes_val = None
 
         # Defeitos relevantes após aprovação
         defeitos_comp = comp.get("defeitos_pos_aprovacao")
         pos_verificada = bool(comp.get("pos_aprovacao_verificada"))
         if defeitos_comp is not None or falsos_aceites_central > 0:
-            defeitos_pos_aprovacao: int | None = (defeitos_comp or 0) + falsos_aceites_central
+            defeitos_pos_aprovacao: int | None = (
+                defeitos_comp or 0
+            ) + falsos_aceites_central
         elif pos_verificada:
             defeitos_pos_aprovacao = 0
         else:
             defeitos_pos_aprovacao = None
 
-        # Tempos separados + união de intervalos
+        # Tempos separados: união de intervalos, espera humana = resposta_s (B2),
+        # caminho crítico separado de tempo decorrido wall-clock (S3)
         cyc = ciclos_central.get((us, ciclo), {})
         despachos_abertos = int(cyc.get("despachos_em_aberto") or 0)
         revisoes_abertas = int(cyc.get("revisoes_em_aberto") or 0)
@@ -888,16 +962,29 @@ def consolidar_medicao(
         execucao_s = resolver_tempo("execucao", "execucao_s")
         revisao_s = resolver_tempo("revisao", "revisao_s")
         ci_s = resolver_tempo("ci", "espera_ci_s")
-        espera_humana_s = resolver_tempo("espera_humana", "bloqueio_s")
+        # B2: espera humana usa `resposta_s` (bloqueio -> resposta), nunca `bloqueio_s`
+        espera_humana_s = resolver_tempo("espera_humana", "resposta_s")
+        pos_resposta_ate_retomada_s = (
+            int(cyc["pos_resposta_ate_retomada_s"])
+            if cyc.get("pos_resposta_ate_retomada_s") is not None
+            else None
+        )
         cota_s = resolver_tempo("cota")
-
-        if ciclo_completo:
-            if "tempo_decorrido" in tempos_comp:
-                tempo_decorrido_s: int | None = int(tempos_comp["tempo_decorrido"])
-            elif cyc.get("ciclo_total_s") is not None:
-                tempo_decorrido_s = int(cyc["ciclo_total_s"])
-            else:
-                tempo_decorrido_s = None
+        # S3: caminho crítico é a união dos intervalos ativos medidos pela Central;
+        # tempo_decorrido_s é wall-clock comprovado (complemento ou marcos do mesmo ciclo no diário).
+        caminho_critico_s = (
+            int(cyc["caminho_critico_s"])
+            if cyc.get("caminho_critico_s") is not None
+            else None
+        )
+        if intervalos_comp.get("tempo_decorrido"):
+            tempo_decorrido_s: int | None = uniao_intervalos_segundos(
+                intervalos_comp["tempo_decorrido"]
+            )
+        elif "tempo_decorrido" in tempos_comp:
+            tempo_decorrido_s = int(tempos_comp["tempo_decorrido"])
+        elif ciclo_completo and (us, ciclo) in diario_decorrido:
+            tempo_decorrido_s = diario_decorrido[(us, ciclo)]
         else:
             tempo_decorrido_s = None
 
@@ -924,6 +1011,8 @@ def consolidar_medicao(
                 lacunas.append("analise_antecipada_em_aberto")
         if not ciclo_completo:
             lacunas.append("ciclo_incompleto")
+        if not recorrencia_coberta:
+            lacunas.append("recorrencia_sem_cobertura")
         if tempo_decorrido_s is None:
             lacunas.append("tempo_decorrido_desconhecido")
         if planejamento_s is None:
@@ -970,18 +1059,21 @@ def consolidar_medicao(
                 "causas_retorno": causas_retorno,
                 "prs_observadas": sorted(prs_obs),
                 "prs_aprovadas": sorted(prs_aprov.keys()),
-                "classes_recorrentes": len(classes_recorrentes_detalhe),
+                "cobertura_recorrencia": recorrencia_coberta,
+                "classes_recorrentes": classes_recorrentes_val,
                 "classes_recorrentes_detalhe": classes_recorrentes_detalhe,
                 "decisoes_classe": len(decisoes_por_ciclo.get((us, ciclo), set())),
-                "regressoes": regressoes,
+                "regressoes": regressoes_val,
                 "defeitos_pos_aprovacao": defeitos_pos_aprovacao,
                 "tempos_s": {
                     "tempo_decorrido_s": tempo_decorrido_s,
+                    "caminho_critico_s": caminho_critico_s,
                     "planejamento_s": planejamento_s,
                     "execucao_s": execucao_s,
                     "revisao_s": revisao_s,
                     "ci_s": ci_s,
                     "espera_humana_s": espera_humana_s,
+                    "pos_resposta_ate_retomada_s": pos_resposta_ate_retomada_s,
                     "cota_s": cota_s,
                 },
                 "eventos_cota_diario": len(diario_cota_eventos.get(us, [])),
@@ -989,28 +1081,48 @@ def consolidar_medicao(
             }
         )
 
-    # 6. Resumo geral e comparação por (complexidade, fluxo)
-    rodadas_codigo_lista = [r["rodadas_codigo"] for r in registros_ciclo if r["rodadas_codigo"] > 0]
+    # 6. Resumo geral com cobertura explícita e distinção de lacunas vs zeros
+    rodadas_codigo_lista = [
+        r["rodadas_codigo"] for r in registros_ciclo if r["rodadas_codigo"] > 0
+    ]
+    com_cobertura_rec = [r for r in registros_ciclo if r["cobertura_recorrencia"]]
+    com_pos_aprov = [
+        r for r in registros_ciclo if r["defeitos_pos_aprovacao"] is not None
+    ]
     resumo_geral = {
         "total_us_ciclos": len(registros_ciclo),
         "us_distintas": len({r["us"] for r in registros_ciclo}),
+        "us_distintas_com_rodadas": len(
+            {r["us"] for r in registros_ciclo if r["rodadas_codigo"] > 0}
+        ),
         "ciclos_completos": sum(1 for r in registros_ciclo if r["ciclo_completo"]),
         "ciclos_incompletos": sum(1 for r in registros_ciclo if not r["ciclo_completo"]),
         "total_rodadas_codigo": sum(r["rodadas_codigo"] for r in registros_ciclo),
         "mediana_rodadas_codigo": mediana_numerica(rodadas_codigo_lista),
         "total_devolucoes": sum(r["devolucoes"] for r in registros_ciclo),
         "total_devolucoes_codigo": sum(r["devolucoes_codigo"] for r in registros_ciclo),
-        "total_retries_ci_ignorados": sum(r["retries_ci_ignorados"] for r in registros_ciclo),
-        "total_classes_recorrentes": sum(r["classes_recorrentes"] for r in registros_ciclo),
-        "total_regressoes": sum(r["regressoes"] for r in registros_ciclo),
-        "defeitos_pos_aprovacao_observados": sum(
-            r["defeitos_pos_aprovacao"]
-            for r in registros_ciclo
-            if r["defeitos_pos_aprovacao"] is not None
+        "total_retries_ci_ignorados": sum(
+            r["retries_ci_ignorados"] for r in registros_ciclo
         ),
-        "ciclos_sem_verificacao_pos_aprovacao": sum(
-            1 for r in registros_ciclo if r["defeitos_pos_aprovacao"] is None
+        "ciclos_com_cobertura_recorrencia": len(com_cobertura_rec),
+        "ciclos_sem_cobertura_recorrencia": len(registros_ciclo) - len(com_cobertura_rec),
+        "total_classes_recorrentes": (
+            sum(r["classes_recorrentes"] for r in com_cobertura_rec)
+            if com_cobertura_rec
+            else None
         ),
+        "total_regressoes": (
+            sum(r["regressoes"] for r in com_cobertura_rec)
+            if com_cobertura_rec
+            else None
+        ),
+        "defeitos_pos_aprovacao_observados": (
+            sum(r["defeitos_pos_aprovacao"] for r in com_pos_aprov)
+            if com_pos_aprov
+            else None
+        ),
+        "ciclos_com_verificacao_pos_aprovacao": len(com_pos_aprov),
+        "ciclos_sem_verificacao_pos_aprovacao": len(registros_ciclo) - len(com_pos_aprov),
         "mediana_tempo_decorrido_s": mediana_numerica(
             [
                 r["tempos_s"]["tempo_decorrido_s"]
@@ -1018,31 +1130,64 @@ def consolidar_medicao(
                 if r["ciclo_completo"] and r["tempos_s"]["tempo_decorrido_s"] is not None
             ]
         ),
+        "mediana_caminho_critico_s": mediana_numerica(
+            [
+                r["tempos_s"]["caminho_critico_s"]
+                for r in registros_ciclo
+                if r["ciclo_completo"] and r["tempos_s"]["caminho_critico_s"] is not None
+            ]
+        ),
     }
 
+    # 7. Comparação por (complexidade, fluxo) separando cadastros, ciclos e US distintas avaliáveis (B1)
     grupos: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for r in registros_ciclo:
         grupos.setdefault((r["complexidade"], r["fluxo"]), []).append(r)
 
     comparacao_fluxos: list[dict[str, Any]] = []
     for (comp_k, fluxo_k), itens in sorted(grupos.items()):
-        rod_vals = [x["rodadas_codigo"] for x in itens if x["rodadas_codigo"] > 0]
-        def_obs = [
-            x["defeitos_pos_aprovacao"]
-            for x in itens
-            if x["defeitos_pos_aprovacao"] is not None
-        ]
-        limites: list[str] = []
-        if len(itens) < META_AMOSTRA_PILOTO:
-            limites.append(
-                f"amostra pequena ({len(itens)} de {META_AMOSTRA_PILOTO} US/ciclos)"
-            )
+        por_us: dict[str, list[dict[str, Any]]] = {}
+        for x in itens:
+            por_us.setdefault(x["us"], []).append(x)
+
+        us_rodadas_totais: list[int] = []
+        us_defeitos_elegiveis: list[int] = []
+        us_com_reabertura = 0
+        for _, ciclos_us in sorted(por_us.items()):
+            ciclos_medidos = [c for c in ciclos_us if c["rodadas_codigo"] > 0]
+            if not ciclos_medidos:
+                continue
+            if len(ciclos_medidos) > 1:
+                us_com_reabertura += 1
+            us_rodadas_totais.append(sum(c["rodadas_codigo"] for c in ciclos_medidos))
+            if all(c["defeitos_pos_aprovacao"] is not None for c in ciclos_medidos):
+                us_defeitos_elegiveis.append(
+                    sum(int(c["defeitos_pos_aprovacao"]) for c in ciclos_medidos)
+                )
+
+        cadastros_sem_rodadas = sum(1 for x in itens if x["rodadas_codigo"] == 0)
         incompletos = sum(1 for x in itens if not x["ciclo_completo"])
+        com_rec_g = [x for x in itens if x["cobertura_recorrencia"]]
+        sem_rec_g = len(itens) - len(com_rec_g)
+        us_sem_pos = len(us_rodadas_totais) - len(us_defeitos_elegiveis)
+
+        limites: list[str] = []
+        if len(us_rodadas_totais) < META_AMOSTRA_PILOTO:
+            limites.append(
+                f"amostra pequena ({len(us_rodadas_totais)} de {META_AMOSTRA_PILOTO} US distintas medidas)"
+            )
+        if cadastros_sem_rodadas:
+            limites.append(f"{cadastros_sem_rodadas} cadastro(s) sem rodadas medidas")
+        if us_com_reabertura:
+            limites.append(f"{us_com_reabertura} US com reabertura (consolidada por US)")
         if incompletos:
             limites.append(f"{incompletos} ciclo(s) incompleto(s)")
-        sem_pos = sum(1 for x in itens if x["defeitos_pos_aprovacao"] is None)
-        if sem_pos:
-            limites.append(f"{sem_pos} ciclo(s) sem verificação pós-aprovação")
+        if sem_rec_g:
+            limites.append(f"{sem_rec_g}/{len(itens)} ciclo(s) sem cobertura de recorrência")
+        if us_sem_pos:
+            limites.append(
+                f"{us_sem_pos}/{len(us_rodadas_totais)} US medida(s) sem verificação pós-aprovação"
+            )
         if comp_k == "desconhecida" or fluxo_k == "desconhecido":
             limites.append("metadados de complexidade/fluxo ausentes")
 
@@ -1050,37 +1195,59 @@ def consolidar_medicao(
             {
                 "complexidade": comp_k,
                 "fluxo": fluxo_k,
-                "tamanho_amostra": len(itens),
+                "cadastros_ciclos": len(itens),
+                "cadastros_sem_rodadas": cadastros_sem_rodadas,
+                "us_distintas_cadastradas": len(por_us),
+                "tamanho_amostra": len(us_rodadas_totais),
+                "us_distintas_com_rodadas": len(us_rodadas_totais),
+                "us_distintas_elegiveis_hipotese": len(us_defeitos_elegiveis),
                 "ciclos_completos": len(itens) - incompletos,
                 "ciclos_incompletos": incompletos,
-                "mediana_rodadas_codigo": mediana_numerica(rod_vals),
-                "min_rodadas_codigo": min(rod_vals) if rod_vals else None,
-                "max_rodadas_codigo": max(rod_vals) if rod_vals else None,
+                "mediana_rodadas_codigo": mediana_numerica(us_rodadas_totais),
+                "min_rodadas_codigo": min(us_rodadas_totais) if us_rodadas_totais else None,
+                "max_rodadas_codigo": max(us_rodadas_totais) if us_rodadas_totais else None,
                 "total_devolucoes": sum(x["devolucoes"] for x in itens),
-                "total_classes_recorrentes": sum(x["classes_recorrentes"] for x in itens),
-                "total_regressoes": sum(x["regressoes"] for x in itens),
-                "defeitos_pos_aprovacao_total": sum(def_obs) if def_obs else None,
-                "defeitos_pos_aprovacao_taxa": (
-                    round(sum(def_obs) / len(def_obs), 3) if def_obs else None
+                "ciclos_com_cobertura_recorrencia": len(com_rec_g),
+                "ciclos_sem_cobertura_recorrencia": sem_rec_g,
+                "total_classes_recorrentes": (
+                    sum(x["classes_recorrentes"] for x in com_rec_g)
+                    if com_rec_g
+                    else None
                 ),
-                "amostras_com_pos_aprovacao": len(def_obs),
-                "amostras_sem_pos_aprovacao": sem_pos,
+                "total_regressoes": (
+                    sum(x["regressoes"] for x in com_rec_g) if com_rec_g else None
+                ),
+                "defeitos_pos_aprovacao_total": (
+                    sum(us_defeitos_elegiveis) if us_defeitos_elegiveis else None
+                ),
+                "defeitos_pos_aprovacao_taxa": (
+                    round(sum(us_defeitos_elegiveis) / len(us_defeitos_elegiveis), 3)
+                    if us_defeitos_elegiveis
+                    else None
+                ),
+                "amostras_com_pos_aprovacao": len(us_defeitos_elegiveis),
+                "amostras_sem_pos_aprovacao": us_sem_pos,
                 "medianas_tempos_s": {
                     fase: mediana_numerica(
                         [
                             x["tempos_s"][fase]
                             for x in itens
                             if x["tempos_s"][fase] is not None
-                            and (fase != "tempo_decorrido_s" or x["ciclo_completo"])
+                            and (
+                                fase not in ("tempo_decorrido_s", "caminho_critico_s")
+                                or x["ciclo_completo"]
+                            )
                         ]
                     )
                     for fase in (
                         "tempo_decorrido_s",
+                        "caminho_critico_s",
                         "planejamento_s",
                         "execucao_s",
                         "revisao_s",
                         "ci_s",
                         "espera_humana_s",
+                        "pos_resposta_ate_retomada_s",
                         "cota_s",
                     )
                 },
@@ -1088,11 +1255,10 @@ def consolidar_medicao(
             }
         )
 
-    # 7. Avaliação da hipótese do piloto (alta complexidade, fluxo antecipado vs linha de base)
     hipotese = avaliar_hipotese_piloto(comparacao_fluxos)
 
     return {
-        "versao_esquema": 1,
+        "versao_esquema": 2,
         "politica_revisao": "sem_teto_de_rodadas",
         "resumo": resumo_geral,
         "ciclos": registros_ciclo,
@@ -1115,14 +1281,20 @@ def avaliar_hipotese_piloto(comparacao: list[dict[str, Any]]) -> dict[str, Any]:
         for g in comparacao
         if g["complexidade"] == "alta" and g["fluxo"] in ("direto", "roteiro")
     ]
-    base_amostras = sum(g["tamanho_amostra"] for g in bases)
+    base_us_rodadas = sum(g["us_distintas_com_rodadas"] for g in bases)
+    base_us_elegiveis = sum(g["us_distintas_elegiveis_hipotese"] for g in bases)
     base_def_total = sum(
         g["defeitos_pos_aprovacao_total"] or 0
         for g in bases
-        if g["amostras_com_pos_aprovacao"] > 0
+        if g["us_distintas_elegiveis_hipotese"] > 0
     )
-    base_def_obs = sum(g["amostras_com_pos_aprovacao"] for g in bases)
-    base_taxa_def = round(base_def_total / base_def_obs, 3) if base_def_obs else None
+    base_taxa_def = (
+        round(base_def_total / base_us_elegiveis, 3) if base_us_elegiveis else None
+    )
+
+    us_cadastradas = alvo["us_distintas_cadastradas"] if alvo else 0
+    us_com_rodadas = alvo["us_distintas_com_rodadas"] if alvo else 0
+    us_elegiveis = alvo["us_distintas_elegiveis_hipotese"] if alvo else 0
 
     estrutura_base: dict[str, Any] = {
         "hipotese": (
@@ -1135,31 +1307,41 @@ def avaliar_hipotese_piloto(comparacao: list[dict[str, Any]]) -> dict[str, Any]:
             "A meta de até 4 rodadas é exclusivamente uma hipótese de avaliação do piloto; "
             "não impõe teto nem limite de rodadas à revisão independente."
         ),
-        "amostra_antecipado_alta": alvo["tamanho_amostra"] if alvo else 0,
+        "us_cadastradas_antecipado_alta": us_cadastradas,
+        "amostra_antecipado_alta": us_com_rodadas,
+        "us_elegiveis_hipotese_antecipado_alta": us_elegiveis,
         "mediana_rodadas_antecipado_alta": (
             alvo["mediana_rodadas_codigo"] if alvo else None
         ),
         "taxa_defeitos_antecipado_alta": (
             alvo["defeitos_pos_aprovacao_taxa"] if alvo else None
         ),
-        "amostra_base_alta": base_amostras,
+        "amostra_base_alta": base_us_rodadas,
+        "us_elegiveis_base_alta": base_us_elegiveis,
         "taxa_defeitos_base_alta": base_taxa_def,
     }
 
-    if not alvo or alvo["tamanho_amostra"] == 0:
+    if us_com_rodadas == 0:
         estrutura_base["status"] = "em_aberto"
-        estrutura_base["parecer"] = (
-            "Resultados futuros do piloto em aberto: nenhuma US de alta complexidade no fluxo "
-            "antecipado foi registrada ainda."
-        )
+        if us_cadastradas > 0:
+            estrutura_base["parecer"] = (
+                f"Resultados futuros do piloto em aberto: há {us_cadastradas} US cadastrada(s) "
+                f"no fluxo antecipado, mas nenhuma com rodadas medidas ainda."
+            )
+        else:
+            estrutura_base["parecer"] = (
+                "Resultados futuros do piloto em aberto: nenhuma US de alta complexidade no fluxo "
+                "antecipado foi registrada ainda."
+            )
         return estrutura_base
 
-    if alvo["tamanho_amostra"] < META_AMOSTRA_PILOTO:
+    if us_com_rodadas < META_AMOSTRA_PILOTO:
         estrutura_base["status"] = "amostra_insuficiente"
         estrutura_base["parecer"] = (
-            f"Amostra parcial ({alvo['tamanho_amostra']}/{META_AMOSTRA_PILOTO} US de alta "
-            f"complexidade no fluxo antecipado); aguardar as {META_AMOSTRA_PILOTO} US do piloto "
-            f"para conclusão."
+            f"Amostra parcial ({us_com_rodadas}/{META_AMOSTRA_PILOTO} US distintas medidas de "
+            f"alta complexidade no fluxo antecipado; {us_cadastradas} cadastrada(s), "
+            f"{us_elegiveis} com pós-aprovação verificada); aguardar as {META_AMOSTRA_PILOTO} "
+            f"US distintas do piloto para conclusão."
         )
         return estrutura_base
 
@@ -1169,35 +1351,38 @@ def avaliar_hipotese_piloto(comparacao: list[dict[str, Any]]) -> dict[str, Any]:
         estrutura_base["parecer"] = "Sem rodadas válidas para calcular mediana no fluxo antecipado."
         return estrutura_base
 
-    if alvo["defeitos_pos_aprovacao_taxa"] is None or base_taxa_def is None:
-        if med <= HIPOTESE_MEDIANA_MAX_RODADAS:
-            estrutura_base["status"] = "inconclusiva_por_lacuna"
-            estrutura_base["parecer"] = (
-                f"Mediana de {med} rodadas atende <= {HIPOTESE_MEDIANA_MAX_RODADAS}, mas faltam "
-                f"observações pós-aprovação na base ou no piloto para verificar defeitos relevantes."
-            )
-        else:
+    if us_elegiveis < META_AMOSTRA_PILOTO or base_taxa_def is None:
+        if med > HIPOTESE_MEDIANA_MAX_RODADAS:
             estrutura_base["status"] = "hipotese_nao_suportada"
             estrutura_base["parecer"] = (
                 f"Mediana de {med} rodadas excede a hipótese de até {HIPOTESE_MEDIANA_MAX_RODADAS} "
-                f"rodadas (defeitos pós-aprovação parcialmente desconhecidos)."
+                f"rodadas (pós-aprovação verificada em {us_elegiveis}/{us_com_rodadas} US do piloto "
+                f"e {base_us_elegiveis}/{base_us_rodadas} da base)."
+            )
+        else:
+            estrutura_base["status"] = "inconclusiva_por_lacuna"
+            estrutura_base["parecer"] = (
+                f"Mediana de {med} rodadas atende <= {HIPOTESE_MEDIANA_MAX_RODADAS}, mas a "
+                f"verificação pós-aprovação está completa em apenas {us_elegiveis}/{META_AMOSTRA_PILOTO} "
+                f"US distintas do piloto e {base_us_elegiveis} US da base."
             )
         return estrutura_base
 
-    if med <= HIPOTESE_MEDIANA_MAX_RODADAS and alvo["defeitos_pos_aprovacao_taxa"] <= base_taxa_def:
+    taxa_alvo = alvo["defeitos_pos_aprovacao_taxa"]
+    if med <= HIPOTESE_MEDIANA_MAX_RODADAS and taxa_alvo <= base_taxa_def:
         estrutura_base["status"] = "hipotese_suportada"
         estrutura_base["parecer"] = (
-            f"Hipótese suportada na amostra: mediana {med} <= {HIPOTESE_MEDIANA_MAX_RODADAS} "
-            f"rodadas e taxa de defeitos pós-aprovação ({alvo['defeitos_pos_aprovacao_taxa']}) "
-            f"<= base ({base_taxa_def})."
+            f"Hipótese suportada na amostra ({us_elegiveis} US distintas elegíveis): mediana "
+            f"{med} <= {HIPOTESE_MEDIANA_MAX_RODADAS} rodadas e taxa de defeitos pós-aprovação "
+            f"({taxa_alvo}, n={us_elegiveis}) <= base ({base_taxa_def}, n={base_us_elegiveis})."
         )
     else:
         motivos = []
         if med > HIPOTESE_MEDIANA_MAX_RODADAS:
             motivos.append(f"mediana {med} > {HIPOTESE_MEDIANA_MAX_RODADAS}")
-        if alvo["defeitos_pos_aprovacao_taxa"] > base_taxa_def:
+        if taxa_alvo > base_taxa_def:
             motivos.append(
-                f"defeitos pós-aprovação ({alvo['defeitos_pos_aprovacao_taxa']}) > base ({base_taxa_def})"
+                f"defeitos pós-aprovação ({taxa_alvo}, n={us_elegiveis}) > base ({base_taxa_def}, n={base_us_elegiveis})"
             )
         estrutura_base["status"] = "hipotese_nao_suportada"
         estrutura_base["parecer"] = "Hipótese não suportada: " + "; ".join(motivos) + "."
@@ -1208,6 +1393,12 @@ def fmt_val(v: Any) -> str:
     if v is None:
         return "desconhecido"
     return str(v)
+
+
+def fmt_cobertura(valor: int | None, cobertos: int, total: int) -> str:
+    if valor is None or cobertos == 0:
+        return f"desconhecido (0/{total} cobertos)"
+    return f"{valor} ({cobertos}/{total} cobertos)"
 
 
 def fmt_duracao(seg: int | float | None) -> str:
@@ -1226,22 +1417,24 @@ def fmt_duracao(seg: int | float | None) -> str:
 def renderizar_markdown(relatorio: dict[str, Any]) -> str:
     res = relatorio["resumo"]
     hip = relatorio["avaliacao_hipotese"]
+    total_ciclos = res["total_us_ciclos"]
     linhas: list[str] = [
         "# Relatório de Medição — Piloto de Revisão Antecipada",
         "",
         "## Resumo geral",
         "",
-        f"- US/ciclos medidos: **{res['total_us_ciclos']}** ({res['us_distintas']} US distintas; "
-        f"{res['ciclos_completos']} completos, {res['ciclos_incompletos']} incompletos)",
+        f"- US/ciclos medidos: **{total_ciclos}** ({res['us_distintas']} US distintas; "
+        f"{res['us_distintas_com_rodadas']} com rodadas; {res['ciclos_completos']} completos, "
+        f"{res['ciclos_incompletos']} incompletos)",
         f"- Rodadas de código distintas: **{res['total_rodadas_codigo']}** "
         f"(mediana: **{fmt_val(res['mediana_rodadas_codigo'])}**)",
         f"- Devoluções: **{res['total_devolucoes']}** "
         f"(código: {res['total_devolucoes_codigo']}; retries de CI ignorados: {res['total_retries_ci_ignorados']})",
-        f"- Classes recorrentes por PR: **{res['total_classes_recorrentes']}** · "
-        f"Regressões: **{res['total_regressoes']}**",
-        f"- Defeitos relevantes após aprovação observados: **{res['defeitos_pos_aprovacao_observados']}** "
-        f"(ciclos sem verificação pós-aprovação: {res['ciclos_sem_verificacao_pos_aprovacao']})",
-        f"- Mediana de tempo decorrido (apenas ciclos completos): **{fmt_duracao(res['mediana_tempo_decorrido_s'])}**",
+        f"- Classes recorrentes por PR: **{fmt_cobertura(res['total_classes_recorrentes'], res['ciclos_com_cobertura_recorrencia'], total_ciclos)}** · "
+        f"Regressões: **{fmt_cobertura(res['total_regressoes'], res['ciclos_com_cobertura_recorrencia'], total_ciclos)}**",
+        f"- Defeitos relevantes após aprovação: **{fmt_cobertura(res['defeitos_pos_aprovacao_observados'], res['ciclos_com_verificacao_pos_aprovacao'], total_ciclos)}**",
+        f"- Mediana de tempo decorrido (ciclos completos): **{fmt_duracao(res['mediana_tempo_decorrido_s'])}** · "
+        f"Mediana de caminho crítico (união): **{fmt_duracao(res['mediana_caminho_critico_s'])}**",
         "",
         "## Detalhe por US e ciclo",
         "",
@@ -1263,7 +1456,7 @@ def renderizar_markdown(relatorio: dict[str, Any]) -> str:
         linhas.append(
             f"| {fmt_val(c['onda_id'])} | `{c['us']}` | {c['ciclo']} | {c['complexidade']} | "
             f"{c['fluxo']} | {'sim' if c['ciclo_completo'] else 'não'} | {c['rodadas_codigo']} | "
-            f"{c['devolucoes']} | {c['classes_recorrentes']} | {c['regressoes']} | "
+            f"{c['devolucoes']} | {fmt_val(c['classes_recorrentes'])} | {fmt_val(c['regressoes'])} | "
             f"{fmt_val(c['defeitos_pos_aprovacao'])} | {analise_txt} | {papeis_txt} |"
         )
 
@@ -1272,8 +1465,8 @@ def renderizar_markdown(relatorio: dict[str, Any]) -> str:
             "",
             "## Tempos separados por US e ciclo",
             "",
-            "| US | Ciclo | Tempo decorrido | Planejamento | Execução | Revisão | CI | Espera humana | Cota | Lacunas |",
-            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+            "| US | Ciclo | Tempo decorrido | Caminho crítico (união) | Planejamento | Execução | Revisão | CI | Espera humana | Pós-resposta | Cota | Lacunas |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
         ]
     )
     for c in relatorio["ciclos"]:
@@ -1281,9 +1474,10 @@ def renderizar_markdown(relatorio: dict[str, Any]) -> str:
         lac_txt = ", ".join(c["lacunas"]) if c["lacunas"] else "nenhuma"
         linhas.append(
             f"| `{c['us']}` | {c['ciclo']} | {fmt_duracao(t['tempo_decorrido_s'])} | "
-            f"{fmt_duracao(t['planejamento_s'])} | {fmt_duracao(t['execucao_s'])} | "
-            f"{fmt_duracao(t['revisao_s'])} | {fmt_duracao(t['ci_s'])} | "
-            f"{fmt_duracao(t['espera_humana_s'])} | {fmt_duracao(t['cota_s'])} | {lac_txt} |"
+            f"{fmt_duracao(t['caminho_critico_s'])} | {fmt_duracao(t['planejamento_s'])} | "
+            f"{fmt_duracao(t['execucao_s'])} | {fmt_duracao(t['revisao_s'])} | "
+            f"{fmt_duracao(t['ci_s'])} | {fmt_duracao(t['espera_humana_s'])} | "
+            f"{fmt_duracao(t['pos_resposta_ate_retomada_s'])} | {fmt_duracao(t['cota_s'])} | {lac_txt} |"
         )
 
     linhas.extend(
@@ -1291,7 +1485,7 @@ def renderizar_markdown(relatorio: dict[str, Any]) -> str:
             "",
             "## Comparação por complexidade e fluxo",
             "",
-            "| Complexidade | Fluxo | Amostra | Completos / Incompletos | Mediana rodadas | Min–Max | Devoluções | Classes rec. | Regressões | Defeitos pós-aprov. | Limites dos dados |",
+            "| Complexidade | Fluxo | US medidas / cadastradas | Completos / Incompletos | Mediana rodadas | Min–Max | Devoluções | Classes rec. | Regressões | Defeitos pós-aprov. | Limites dos dados |",
             "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
         ]
     )
@@ -1303,16 +1497,26 @@ def renderizar_markdown(relatorio: dict[str, Any]) -> str:
         )
         def_txt = (
             f"{g['defeitos_pos_aprovacao_total']} (taxa {g['defeitos_pos_aprovacao_taxa']}, "
-            f"n={g['amostras_com_pos_aprovacao']})"
+            f"n={g['amostras_com_pos_aprovacao']}/{g['us_distintas_com_rodadas']})"
             if g["defeitos_pos_aprovacao_total"] is not None
-            else f"desconhecido (0/{g['tamanho_amostra']} verificados)"
+            else f"desconhecido (0/{g['us_distintas_com_rodadas']} verificados)"
+        )
+        rec_cls = fmt_cobertura(
+            g["total_classes_recorrentes"],
+            g["ciclos_com_cobertura_recorrencia"],
+            g["cadastros_ciclos"],
+        )
+        rec_reg = fmt_cobertura(
+            g["total_regressoes"],
+            g["ciclos_com_cobertura_recorrencia"],
+            g["cadastros_ciclos"],
         )
         lim_txt = "; ".join(g["limites_dos_dados"]) if g["limites_dos_dados"] else "nenhum"
         linhas.append(
-            f"| {g['complexidade']} | {g['fluxo']} | {g['tamanho_amostra']} | "
+            f"| {g['complexidade']} | {g['fluxo']} | {g['us_distintas_com_rodadas']} / {g['us_distintas_cadastradas']} | "
             f"{g['ciclos_completos']} / {g['ciclos_incompletos']} | "
             f"{fmt_val(g['mediana_rodadas_codigo'])} | {minmax} | {g['total_devolucoes']} | "
-            f"{g['total_classes_recorrentes']} | {g['total_regressoes']} | {def_txt} | {lim_txt} |"
+            f"{rec_cls} | {rec_reg} | {def_txt} | {lim_txt} |"
         )
 
     linhas.extend(
@@ -1322,6 +1526,9 @@ def renderizar_markdown(relatorio: dict[str, Any]) -> str:
             "",
             f"- **Hipótese:** {hip['hipotese']}",
             f"- **Status:** `{hip['status']}`",
+            f"- **Denominadores (alta complexidade):** piloto `{hip['amostra_antecipado_alta']}/{hip['meta_amostra_us_alta']}` US distintas medidas "
+            f"(`{hip['us_cadastradas_antecipado_alta']}` cadastradas, `{hip['us_elegiveis_hipotese_antecipado_alta']}` com pós-aprovação verificada); "
+            f"base `{hip['amostra_base_alta']}` US medidas (`{hip['us_elegiveis_base_alta']}` com pós-aprovação verificada)",
             f"- **Parecer:** {hip['parecer']}",
             f"- **Política de revisão:** {hip['nota_sem_teto']}",
             "",
@@ -1369,7 +1576,7 @@ def construir_parser() -> argparse.ArgumentParser:
         "--contrato-comportamento",
         action="append",
         default=[],
-        help="Arquivo `contrato-comportamento.md` da pasta da US (repetível; lê apenas cabeçalho estruturado).",
+        help="Arquivo `contrato-comportamento.md` da pasta da US (repetível; lê apenas cabeçalho delimitado).",
     )
     p.add_argument(
         "--coletar-orq",
@@ -1381,11 +1588,22 @@ def construir_parser() -> argparse.ArgumentParser:
         default="orq",
         help="Caminho do binário `orq` quando `--coletar-orq` é usado (padrão: `orq` no PATH).",
     )
-    p.add_argument("--onda", action="append", type=int, default=[], help="Filtra/coleta por ID de onda (repetível).")
-    p.add_argument("--us", action="append", default=[], help="Filtra por US `<projeto>/<ref>` (repetível).")
-    p.add_argument("--projeto", action="append", default=[], help="Filtra por slug do projeto (repetível).")
+    p.add_argument(
+        "--onda", action="append", type=int, default=[], help="Filtra/coleta por ID de onda (repetível)."
+    )
+    p.add_argument(
+        "--us",
+        action="append",
+        default=[],
+        help="Filtra por US `<projeto>/<ref>` (repetível; restringe todas as fontes).",
+    )
+    p.add_argument(
+        "--projeto", action="append", default=[], help="Filtra por slug do projeto (repetível)."
+    )
     p.add_argument("--fluxo", default=None, help="Filtra por fluxo: direto, roteiro ou antecipado.")
-    p.add_argument("--complexidade", default=None, help="Filtra por complexidade: simples, media ou alta.")
+    p.add_argument(
+        "--complexidade", default=None, help="Filtra por complexidade: simples, media ou alta."
+    )
     p.add_argument(
         "--formato",
         choices=("markdown", "json"),
@@ -1420,15 +1638,9 @@ def main(argv: list[str] | None = None) -> int:
                 "nenhuma fonte informada: passe --metricas, --complemento, --contrato-comportamento ou --coletar-orq --onda <id>"
             )
 
-        metricas_lista: list[dict[str, Any]] = [
-            ler_json(Path(p)) for p in args.metricas
-        ]
-        recorrencias_lista: list[dict[str, Any]] = [
-            ler_json(Path(p)) for p in args.recorrencia
-        ]
-        diarios_lista: list[list[dict[str, Any]]] = [
-            ler_json(Path(p)) for p in args.diario
-        ]
+        metricas_lista: list[dict[str, Any]] = [ler_json(Path(p)) for p in args.metricas]
+        recorrencias_lista: list[dict[str, Any]] = [ler_json(Path(p)) for p in args.recorrencia]
+        diarios_lista: list[list[dict[str, Any]]] = [ler_json(Path(p)) for p in args.diario]
 
         if args.coletar_orq:
             if not args.onda:

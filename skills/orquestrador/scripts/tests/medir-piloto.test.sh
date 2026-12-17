@@ -36,6 +36,14 @@ assert_eq "base: total devoluções = 49" "$(jq -r '.resumo.total_devolucoes' <<
 assert_eq "base: mediana rodadas = 17" "$(jq -r '.resumo.mediana_rodadas_codigo' <<<"$OUT_BASE")" "17"
 assert_eq "base: orq/145 ciclo incompleto" "$(jq -r '.ciclos[] | select(.us=="orq/145") | .ciclo_completo' <<<"$OUT_BASE")" "false"
 assert_eq "base: orq/145 tempo_decorrido nulo" "$(jq -r '.ciclos[] | select(.us=="orq/145") | .tempos_s.tempo_decorrido_s' <<<"$OUT_BASE")" "null"
+assert_eq "base B2: orq/144 espera_humana = 10440s (resposta_s)" "$(jq -r '.ciclos[] | select(.us=="orq/144") | .tempos_s.espera_humana_s' <<<"$OUT_BASE")" "10440"
+assert_eq "base B2: orq/144 pos_resposta = 181s" "$(jq -r '.ciclos[] | select(.us=="orq/144") | .tempos_s.pos_resposta_ate_retomada_s' <<<"$OUT_BASE")" "181"
+assert_eq "base B2: orq/145 espera_humana = 26237s (resposta_s)" "$(jq -r '.ciclos[] | select(.us=="orq/145") | .tempos_s.espera_humana_s' <<<"$OUT_BASE")" "26237"
+assert_eq "base B2: orq/145 pos_resposta = 4838s" "$(jq -r '.ciclos[] | select(.us=="orq/145") | .tempos_s.pos_resposta_ate_retomada_s' <<<"$OUT_BASE")" "4838"
+assert_eq "base S1: orq/143 classes_recorrentes = null (sem cobertura)" "$(jq -r '.ciclos[] | select(.us=="orq/143") | .classes_recorrentes' <<<"$OUT_BASE")" "null"
+assert_eq "base S1: resumo total_classes_recorrentes = null" "$(jq -r '.resumo.total_classes_recorrentes' <<<"$OUT_BASE")" "null"
+assert_eq "base S1: resumo ciclos_sem_cobertura_recorrencia = 3" "$(jq -r '.resumo.ciclos_sem_cobertura_recorrencia' <<<"$OUT_BASE")" "3"
+assert_eq "base S3: orq/144 caminho_critico = 34560s e decorrido = null sem diário" "$(jq -r '.ciclos[] | select(.us=="orq/144") | "\(.tempos_s.caminho_critico_s)|\(.tempos_s.tempo_decorrido_s)"' <<<"$OUT_BASE")" "34560|null"
 assert_eq "base: hipótese em aberto" "$(jq -r '.avaliacao_hipotese.status' <<<"$OUT_BASE")" "em_aberto"
 assert_eq "base: sem teto à revisão" "$(jq -r '.avaliacao_hipotese.teto_revisao_imposto' <<<"$OUT_BASE")" "false"
 
@@ -230,6 +238,7 @@ inicio: 2026-12-17T10:00:00-03:00
 fim: 2026-12-17T10:20:00-03:00
 executor: gemini-4-neon-medium
 revisor: gpt-6.3-astra
+pr: [skills#104](https://github.com/BasisTI/skills/pull/104)
 ```
 
 ## Matriz de cenários (corpo que NÃO deve ser varrido)
@@ -245,6 +254,7 @@ assert_eq "matriz #154: fluxo = antecipado (corpo ignorado)" "$(jq -r '.ciclos[0
 assert_eq "matriz #154: planejamento_s = 1200s (20m)" "$(jq -r '.ciclos[0].tempos_s.planejamento_s' <<<"$OUT_M154")" "1200"
 assert_eq "matriz #154: executor extraído" "$(jq -r '.ciclos[0].papeis.executor' <<<"$OUT_M154")" "gemini-4-neon-medium"
 assert_eq "matriz #154: revisor extraído" "$(jq -r '.ciclos[0].papeis.revisor' <<<"$OUT_M154")" "gpt-6.3-astra"
+assert_eq "matriz #154 M1: PR extraída e canonicalizada" "$(jq -r '.ciclos[0].prs_observadas[0]' <<<"$OUT_M154")" "https://github.com/basisti/skills/pull/104"
 
 # 5c. Matriz com fim vazio (ciclo aberto) — não inventa duração
 cat >"$TMP/matriz-aberta.md" <<'EOF'
@@ -349,6 +359,142 @@ assert_eq "hipótese: não suportada com aumento de defeitos pós-aprovação" "
 # Amostra parcial (3 US no fluxo antecipado)
 OUT_HIP_PARC=$(python3 "$SCRIPT" --metricas "$TMP/hip-met.json" --complemento "$TMP/hip-ok.json" --us orq/301 --us orq/302 --us orq/303 --formato json)
 assert_eq "hipótese: amostra_insuficiente com 3/5 US" "$(jq -r '.avaliacao_hipotese.status' <<<"$OUT_HIP_PARC")" "amostra_insuficiente"
+
+# 6b. B1 controles negativos: 1 US medida + 4 apenas cadastradas; reabertura 5x da mesma US; 5 US medidas mas só 2 com pós-aprovação
+cat >"$TMP/b1-met.json" <<'EOF'
+{
+  "us_rodadas": [
+    {"us": "orq/301", "ciclo": 1, "rodadas": 2, "aprovada": true, "causas_retorno": {"codigo": 1}},
+    {"us": "orq/310", "ciclo": 1, "rodadas": 17, "aprovada": true, "causas_retorno": {"codigo": 16}}
+  ],
+  "ciclos": [
+    {"us": "orq/301", "ciclo": 1, "ciclo_completo": true, "caminho_critico_s": 1000},
+    {"us": "orq/310", "ciclo": 1, "ciclo_completo": true, "caminho_critico_s": 9000}
+  ]
+}
+EOF
+cat >"$TMP/b1-comp.json" <<'EOF'
+{
+  "registros": [
+    {"onda_id": 452, "us": "orq/301", "ciclo": 1, "complexidade": "alta", "fluxo": "antecipado", "defeitos_pos_aprovacao": 0},
+    {"onda_id": 452, "us": "orq/302", "ciclo": 1, "complexidade": "alta", "fluxo": "antecipado"},
+    {"onda_id": 452, "us": "orq/303", "ciclo": 1, "complexidade": "alta", "fluxo": "antecipado"},
+    {"onda_id": 452, "us": "orq/304", "ciclo": 1, "complexidade": "alta", "fluxo": "antecipado"},
+    {"onda_id": 452, "us": "orq/305", "ciclo": 1, "complexidade": "alta", "fluxo": "antecipado"},
+    {"onda_id": 436, "us": "orq/310", "ciclo": 1, "complexidade": "alta", "fluxo": "direto", "defeitos_pos_aprovacao": 0}
+  ]
+}
+EOF
+OUT_B1=$(python3 "$SCRIPT" --metricas "$TMP/b1-met.json" --complemento "$TMP/b1-comp.json" --formato json)
+assert_eq "B1 controle: 1 medida + 4 cadastros -> amostra_insuficiente" "$(jq -r '.avaliacao_hipotese.status' <<<"$OUT_B1")" "amostra_insuficiente"
+assert_eq "B1 controle: amostra_antecipado_alta = 1 (não 5)" "$(jq -r '.avaliacao_hipotese.amostra_antecipado_alta' <<<"$OUT_B1")" "1"
+assert_eq "B1 controle: us_cadastradas_antecipado_alta = 5" "$(jq -r '.avaliacao_hipotese.us_cadastradas_antecipado_alta' <<<"$OUT_B1")" "5"
+
+cat >"$TMP/b1-reab-met.json" <<'EOF'
+{
+  "us_rodadas": [
+    {"us": "orq/400", "ciclo": 1, "rodadas": 1, "aprovada": true, "causas_retorno": {}},
+    {"us": "orq/400", "ciclo": 2, "rodadas": 1, "aprovada": true, "causas_retorno": {}},
+    {"us": "orq/400", "ciclo": 3, "rodadas": 1, "aprovada": true, "causas_retorno": {}},
+    {"us": "orq/400", "ciclo": 4, "rodadas": 1, "aprovada": true, "causas_retorno": {}},
+    {"us": "orq/400", "ciclo": 5, "rodadas": 1, "aprovada": true, "causas_retorno": {}},
+    {"us": "orq/310", "ciclo": 1, "rodadas": 17, "aprovada": true, "causas_retorno": {"codigo": 16}}
+  ]
+}
+EOF
+cat >"$TMP/b1-reab-comp.json" <<'EOF'
+{
+  "registros": [
+    {"onda_id": 452, "us": "orq/400", "ciclo": 1, "complexidade": "alta", "fluxo": "antecipado", "defeitos_pos_aprovacao": 0},
+    {"onda_id": 452, "us": "orq/400", "ciclo": 2, "complexidade": "alta", "fluxo": "antecipado", "defeitos_pos_aprovacao": 0},
+    {"onda_id": 452, "us": "orq/400", "ciclo": 3, "complexidade": "alta", "fluxo": "antecipado", "defeitos_pos_aprovacao": 0},
+    {"onda_id": 452, "us": "orq/400", "ciclo": 4, "complexidade": "alta", "fluxo": "antecipado", "defeitos_pos_aprovacao": 0},
+    {"onda_id": 452, "us": "orq/400", "ciclo": 5, "complexidade": "alta", "fluxo": "antecipado", "defeitos_pos_aprovacao": 0},
+    {"onda_id": 436, "us": "orq/310", "ciclo": 1, "complexidade": "alta", "fluxo": "direto", "defeitos_pos_aprovacao": 0}
+  ]
+}
+EOF
+OUT_B1_REAB=$(python3 "$SCRIPT" --metricas "$TMP/b1-reab-met.json" --complemento "$TMP/b1-reab-comp.json" --formato json)
+assert_eq "B1 reabertura: 5 ciclos da mesma US = 1 US distinta" "$(jq -r '.avaliacao_hipotese.amostra_antecipado_alta' <<<"$OUT_B1_REAB")" "1"
+assert_eq "B1 reabertura: status amostra_insuficiente" "$(jq -r '.avaliacao_hipotese.status' <<<"$OUT_B1_REAB")" "amostra_insuficiente"
+
+cat >"$TMP/b1-pos-parcial.json" <<'EOF'
+{
+  "registros": [
+    {"onda_id": 452, "us": "orq/301", "ciclo": 1, "complexidade": "alta", "fluxo": "antecipado", "defeitos_pos_aprovacao": 0},
+    {"onda_id": 452, "us": "orq/302", "ciclo": 1, "complexidade": "alta", "fluxo": "antecipado", "defeitos_pos_aprovacao": 0},
+    {"onda_id": 452, "us": "orq/303", "ciclo": 1, "complexidade": "alta", "fluxo": "antecipado"},
+    {"onda_id": 452, "us": "orq/304", "ciclo": 1, "complexidade": "alta", "fluxo": "antecipado"},
+    {"onda_id": 452, "us": "orq/305", "ciclo": 1, "complexidade": "alta", "fluxo": "antecipado"},
+    {"onda_id": 436, "us": "orq/310", "ciclo": 1, "complexidade": "alta", "fluxo": "direto", "defeitos_pos_aprovacao": 0}
+  ]
+}
+EOF
+OUT_B1_POS=$(python3 "$SCRIPT" --metricas "$TMP/hip-met.json" --complemento "$TMP/b1-pos-parcial.json" --formato json)
+assert_eq "B1 pós-aprovação parcial: 2/5 verificadas -> inconclusiva_por_lacuna" "$(jq -r '.avaliacao_hipotese.status' <<<"$OUT_B1_POS")" "inconclusiva_por_lacuna"
+
+# 6c. B2 bloqueio exclusivo de CI não é atribuído a espera humana + S3 intervalo ocioso entre fases
+cat >"$TMP/b2s3-met.json" <<'EOF'
+{
+  "revisoes": [
+    {"id": 90, "us": "orq/500", "onda_id": 451, "ciclo": 1, "rodada": 1, "resultado": "aprovada", "achados": {"bloqueante": 0, "serio": 0, "menor": 0}}
+  ],
+  "ciclos": [
+    {"us": "orq/500", "ciclo": 1, "ciclo_completo": true, "execucao_s": 1800, "revisao_s": 1200, "bloqueio_s": 900, "espera_ci_s": 900, "resposta_s": null, "caminho_critico_s": 3900, "ciclo_total_s": 3900}
+  ]
+}
+EOF
+cat >"$TMP/b2s3-diario.json" <<'EOF'
+[
+  {"id": 1, "ts": "2026-12-17T10:00:00Z", "onda_id": 451, "us": "orq/500", "tipo": "us.status", "detalhe": {"de": "wait", "para": "exec", "status": "exec"}},
+  {"id": 2, "ts": "2026-12-17T12:20:00Z", "onda_id": 451, "us": "orq/500", "tipo": "us.status", "detalhe": {"de": "rev", "para": "done", "status": "done"}}
+]
+EOF
+OUT_B2S3=$(python3 "$SCRIPT" --metricas "$TMP/b2s3-met.json" --diario "$TMP/b2s3-diario.json" --formato json)
+assert_eq "B2: bloqueio exclusivo de CI -> ci_s = 900" "$(jq -r '.ciclos[0].tempos_s.ci_s' <<<"$OUT_B2S3")" "900"
+assert_eq "B2: bloqueio exclusivo de CI -> espera_humana_s = null" "$(jq -r '.ciclos[0].tempos_s.espera_humana_s' <<<"$OUT_B2S3")" "null"
+assert_eq "S3: tempo_decorrido_s = 8400s (inclui intervalo ocioso)" "$(jq -r '.ciclos[0].tempos_s.tempo_decorrido_s' <<<"$OUT_B2S3")" "8400"
+assert_eq "S3: caminho_critico_s = 3900s (separado do decorrido)" "$(jq -r '.ciclos[0].tempos_s.caminho_critico_s' <<<"$OUT_B2S3")" "3900"
+assert_eq "S1: 0 devoluções -> cobertura_recorrencia = true e classes = 0" "$(jq -r '.ciclos[0] | "\(.cobertura_recorrencia)|\(.classes_recorrentes)"' <<<"$OUT_B2S3")" "true|0"
+
+# 6d. S2 procedimento combinado: --us inclui US do contrato
+cat >"$TMP/s2-met-154.json" <<'EOF'
+{
+  "revisoes": [
+    {"id": 91, "us": "orq/154", "onda_id": 451, "ciclo": 1, "rodada": 1, "resultado": "aprovada", "achados": {"bloqueante": 0, "serio": 0, "menor": 0}}
+  ]
+}
+EOF
+OUT_S2_SEM=$(python3 "$SCRIPT" \
+  --metricas "$EXEMPLO_DIR/metricas-onda-435.json" \
+  --metricas "$EXEMPLO_DIR/metricas-onda-436.json" \
+  --metricas "$TMP/s2-met-154.json" \
+  --complemento "$EXEMPLO_DIR/complemento-exemplo.json" \
+  --contrato-comportamento "$TMP/matriz-154.md" \
+  --us orq/143 --us orq/144 --us orq/145 \
+  --formato json)
+assert_eq "S2 sem --us orq/154: 3 ciclos e em_aberto" "$(jq -r '"\(.resumo.total_us_ciclos)|\(.avaliacao_hipotese.status)"' <<<"$OUT_S2_SEM")" "3|em_aberto"
+
+OUT_S2_COM=$(python3 "$SCRIPT" \
+  --metricas "$EXEMPLO_DIR/metricas-onda-435.json" \
+  --metricas "$EXEMPLO_DIR/metricas-onda-436.json" \
+  --metricas "$TMP/s2-met-154.json" \
+  --complemento "$EXEMPLO_DIR/complemento-exemplo.json" \
+  --contrato-comportamento "$TMP/matriz-154.md" \
+  --us orq/143 --us orq/144 --us orq/145 --us orq/154 \
+  --formato json)
+assert_eq "S2 com --us orq/154: 4 ciclos e amostra_insuficiente" "$(jq -r '"\(.resumo.total_us_ciclos)|\(.avaliacao_hipotese.status)"' <<<"$OUT_S2_COM")" "4|amostra_insuficiente"
+
+# 6e. M1 aprovação parcial detectada com PR vinda do cabeçalho da matriz
+cat >"$TMP/m1-rec.json" <<'EOF'
+{
+  "prs_aprovadas": [
+    {"id": 1, "us": "orq/154", "onda_id": 451, "ciclo": 1, "rodada": 1, "pr_url": "https://github.com/BasisTI/orq/pull/99", "sha": "abc1234", "vigente": true}
+  ]
+}
+EOF
+OUT_M1_PARC=$(python3 "$SCRIPT" --metricas "$TMP/s2-met-154.json" --contrato-comportamento "$TMP/matriz-154.md" --recorrencia "$TMP/m1-rec.json" --formato json)
+assert_eq "M1: PR do cabeçalho + outra PR aprovada -> aprovacao_parcial=true" "$(jq -r '.ciclos[0].aprovacao_parcial' <<<"$OUT_M1_PARC")" "true"
 
 # 7. Coleta somente leitura via mock de `orq`
 cat >"$TMP/orq-mock" <<EOF
