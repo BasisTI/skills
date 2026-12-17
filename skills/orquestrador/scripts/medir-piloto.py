@@ -574,11 +574,17 @@ def carregar_complementos(
 
 def extrair_decorrido_diario(
     eventos: list[dict[str, Any]],
+    ciclos_conhecidos: dict[str, set[int]] | None = None,
 ) -> dict[tuple[str, int], int]:
     """Calcula tempo decorrido wall-clock por `(us, ciclo)` a partir de `us.status` no diário.
 
-    Considera apenas ciclos fechados (início ativo `plan`/`exec`/`rev` até `done`) do mesmo ciclo,
-    separando reaberturas em ciclos distintos. Não substitui nem inventa duração em ciclos abertos.
+    Regras (matriz S3):
+    - Respeita `detalhe.ciclo` explícito (emitido na reabertura e na mudança de onda com outro limite),
+      descartando qualquer início pendente ao mudar de ciclo para evitar vazamento entre ciclos.
+    - Sem `detalhe.ciclo`, só infere ciclo 1 quando há âncora confiável (`de == "wait"` ou início
+      explícito da rodada 1) e a US não pertence exclusivamente a ciclos > 1 nas métricas.
+    - Quando um ciclo encerra em `done`, descarta o estado corrente e exige nova âncora (`detalhe.ciclo`
+      ou `de == "done"`) antes de atribuir novos eventos a outro ciclo.
     """
     por_us: dict[str, list[tuple[datetime, int, dict[str, Any]]]] = {}
     for ev in eventos:
@@ -598,22 +604,75 @@ def extrair_decorrido_diario(
     resultado: dict[tuple[str, int], int] = {}
     for us, lista in por_us.items():
         lista.sort(key=lambda item: (item[0], item[1]))
-        ciclo_idx = 1
+        conhecidos = (ciclos_conhecidos or {}).get(us, set())
+        somente_ciclos_maiores = bool(conhecidos) and min(conhecidos) > 1
+
+        ciclo_atual: int | None = None
+        ultimo_ciclo_fechado: int | None = None
         inicio_ciclo: datetime | None = None
+
         for dt, _, ev in lista:
             det = ev.get("detalhe") if isinstance(ev.get("detalhe"), dict) else {}
             para = str(det.get("para") or det.get("status") or "").strip().lower()
             de = str(det.get("de") or "").strip().lower()
+            ciclo_exp_raw = det.get("ciclo")
+            ciclo_exp: int | None = None
+            if isinstance(ciclo_exp_raw, int) and ciclo_exp_raw > 0:
+                ciclo_exp = ciclo_exp_raw
+
+            if ciclo_exp is not None:
+                if ciclo_exp != ciclo_atual:
+                    ciclo_atual = ciclo_exp
+                    inicio_ciclo = None
+                if para in ("plan", "exec", "rev") and inicio_ciclo is None:
+                    inicio_ciclo = dt
+                elif para == "done":
+                    if inicio_ciclo is not None and dt >= inicio_ciclo:
+                        resultado[(us, ciclo_atual)] = int(
+                            round((dt - inicio_ciclo).total_seconds())
+                        )
+                    ultimo_ciclo_fechado = ciclo_atual
+                    ciclo_atual = None
+                    inicio_ciclo = None
+                continue
+
+            # Sem detalhe.ciclo explícito:
+            if de == "done" and para != "done":
+                # Reabertura sem detalhe.ciclo: só incrementa se já fechamos um ciclo conhecido
+                if ultimo_ciclo_fechado is not None:
+                    ciclo_atual = ultimo_ciclo_fechado + 1
+                    inicio_ciclo = dt if para in ("plan", "exec", "rev") else None
+                else:
+                    ciclo_atual = None
+                    inicio_ciclo = None
+                continue
+
+            if ciclo_atual is None:
+                # Só infere ciclo 1 com âncora confiável de início e sem histórico exclusivo de ciclo > 1
+                eh_ancora_c1 = (
+                    ultimo_ciclo_fechado is None
+                    and not somente_ciclos_maiores
+                    and (
+                        (de == "wait" and para in ("plan", "exec", "rev"))
+                        or (de == "" and para in ("plan", "exec") and det.get("rodada") in (None, 1))
+                    )
+                )
+                if eh_ancora_c1:
+                    ciclo_atual = 1
+                    inicio_ciclo = dt
+                continue
+
             if para in ("plan", "exec", "rev") or (de == "wait" and para and para != "wait"):
                 if inicio_ciclo is None:
                     inicio_ciclo = dt
             elif para == "done":
                 if inicio_ciclo is not None and dt >= inicio_ciclo:
-                    resultado[(us, ciclo_idx)] = int(
+                    resultado[(us, ciclo_atual)] = int(
                         round((dt - inicio_ciclo).total_seconds())
                     )
-                    inicio_ciclo = None
-                    ciclo_idx += 1
+                ultimo_ciclo_fechado = ciclo_atual
+                ciclo_atual = None
+                inicio_ciclo = None
     return resultado
 
 
@@ -751,7 +810,18 @@ def consolidar_medicao(
     diario_cota_eventos: dict[str, list[dict[str, Any]]] = {}
     diario_papeis: dict[str, dict[str, str]] = {}
     diario_ondas: dict[str, int] = {}
-    diario_decorrido = extrair_decorrido_diario(list(eventos_diario_unicos.values()))
+    ciclos_conhecidos_por_us: dict[str, set[int]] = {}
+    for us_k, cyc_k, _ in revisoes_por_chave:
+        ciclos_conhecidos_por_us.setdefault(us_k, set()).add(cyc_k)
+    for us_k, cyc_k in us_rodadas_fallback:
+        ciclos_conhecidos_por_us.setdefault(us_k, set()).add(cyc_k)
+    for us_k, cyc_k in ciclos_central:
+        ciclos_conhecidos_por_us.setdefault(us_k, set()).add(cyc_k)
+    for us_k, cyc_k in complementos:
+        ciclos_conhecidos_por_us.setdefault(us_k, set()).add(cyc_k)
+    diario_decorrido = extrair_decorrido_diario(
+        list(eventos_diario_unicos.values()), ciclos_conhecidos_por_us
+    )
 
     for ev in eventos_diario_unicos.values():
         us_raw = ev.get("us")
@@ -877,14 +947,17 @@ def consolidar_medicao(
         else:
             aprovacao_parcial = False
 
-        # Classes recorrentes por PR, regressões, falsos aceites e cobertura de recorrência (S1)
+        # Classes recorrentes por PR, regressões, falsos aceites e cobertura por rodada (matriz S1)
         classes_rodadas: dict[tuple[str, str], set[int]] = {}
+        achados_por_rodada: dict[int, int] = {}
+        rodadas_em_avaliacoes: set[int] = set()
         regressoes_central = 0
         falsos_aceites_central = 0
         for (a_us, a_ciclo, a_rodada, a_pr, a_classe, _), ach in achados_unicos.items():
             if a_us != us or a_ciclo != ciclo:
                 continue
             classes_rodadas.setdefault((a_pr, a_classe), set()).add(a_rodada)
+            achados_por_rodada[a_rodada] = achados_por_rodada.get(a_rodada, 0) + 1
             if ach.get("regressao"):
                 regressoes_central += 1
             if ach.get("falso_aceite"):
@@ -900,6 +973,9 @@ def consolidar_medicao(
             classes_ocorrencias[(av_pr, av_classe)] = max(
                 atual_n, int(av.get("ocorrencias_rodadas") or 0)
             )
+            for rr in av.get("rodadas") or []:
+                if isinstance(rr, int) and rr > 0:
+                    rodadas_em_avaliacoes.add(rr)
 
         classes_recorrentes_detalhe = [
             {"pr_url": pr or "desconhecida", "classe_causa": cl, "rodadas_distintas": n}
@@ -907,12 +983,68 @@ def consolidar_medicao(
             if n >= 2
         ]
 
-        recorrencia_coberta = bool(
-            (us, ciclo) in ciclos_com_registro_recorrencia
-            or comp.get("recorrencia_verificada")
-            or (rodadas_totais > 0 and devolucoes == 0)
-        )
-        if recorrencia_coberta:
+        # Regra comum de cobertura (completa / parcial / ausente) por US, ciclo e rodada:
+        # confronta os resumos de achados de cada rodada (inclusive menores em aprovações)
+        # com os registros por classe em `us recorrencia`.
+        rodadas_exigem_rec = 0
+        rodadas_rec_completas = 0
+        rodadas_rec_parciais = 0
+        if comp.get("recorrencia_verificada"):
+            cobertura_recorrencia_status = "completa"
+        elif revs:
+            for r in revs:
+                r_num = int(r.get("rodada") or 0)
+                ach_obj = r.get("achados")
+                reg_n = achados_por_rodada.get(r_num, 0)
+                em_av = r_num in rodadas_em_avaliacoes
+                if isinstance(ach_obj, dict):
+                    esperados = (
+                        int(ach_obj.get("bloqueante", 0))
+                        + int(ach_obj.get("serio", 0))
+                        + int(ach_obj.get("menor", 0))
+                    )
+                    if esperados == 0:
+                        continue
+                    rodadas_exigem_rec += 1
+                    if reg_n >= esperados or (reg_n == 0 and em_av):
+                        rodadas_rec_completas += 1
+                    elif reg_n > 0:
+                        rodadas_rec_parciais += 1
+                else:
+                    # Resumo de achados ausente na revisão: só dispensa evidência se aprovada não tiver exigência?
+                    # Sem achados confirmados (null), não há prova de zero achados.
+                    rodadas_exigem_rec += 1
+                    if reg_n > 0 or em_av:
+                        rodadas_rec_completas += 1
+            if rodadas_exigem_rec == 0:
+                cobertura_recorrencia_status = "completa"
+            elif rodadas_rec_completas == rodadas_exigem_rec:
+                cobertura_recorrencia_status = "completa"
+            elif (
+                rodadas_rec_completas > 0
+                or rodadas_rec_parciais > 0
+                or (us, ciclo) in ciclos_com_registro_recorrencia
+            ):
+                cobertura_recorrencia_status = "parcial"
+            else:
+                cobertura_recorrencia_status = "ausente"
+        elif rodadas_totais > 0:
+            # Fallback via us_rodadas sem detalhamento por rodada
+            if devolucoes == 0:
+                cobertura_recorrencia_status = "completa"
+            elif (us, ciclo) in ciclos_com_registro_recorrencia:
+                cobertura_recorrencia_status = (
+                    "completa"
+                    if len(achados_por_rodada) >= devolucoes
+                    else "parcial"
+                )
+            else:
+                cobertura_recorrencia_status = "ausente"
+        else:
+            cobertura_recorrencia_status = "ausente"
+
+        recorrencia_coberta = cobertura_recorrencia_status == "completa"
+        if cobertura_recorrencia_status in ("completa", "parcial"):
             classes_recorrentes_val: int | None = len(classes_recorrentes_detalhe)
             regressoes_val: int | None = regressoes_central + int(
                 comp.get("regressoes_extra") or 0
@@ -971,22 +1103,32 @@ def consolidar_medicao(
         )
         cota_s = resolver_tempo("cota")
         # S3: caminho crítico é a união dos intervalos ativos medidos pela Central;
-        # tempo_decorrido_s é wall-clock comprovado (complemento ou marcos do mesmo ciclo no diário).
+        # tempo_decorrido_s é wall-clock comprovado APENAS em ciclos completos (complemento ou diário).
+        # Em ciclo incompleto, tempo_decorrido_s permanece null e eventual valor manual vai para
+        # `tempo_decorrido_parcial_complemento_s`.
         caminho_critico_s = (
             int(cyc["caminho_critico_s"])
             if cyc.get("caminho_critico_s") is not None
             else None
         )
+        comp_decorrido: int | None = None
         if intervalos_comp.get("tempo_decorrido"):
-            tempo_decorrido_s: int | None = uniao_intervalos_segundos(
-                intervalos_comp["tempo_decorrido"]
-            )
+            comp_decorrido = uniao_intervalos_segundos(intervalos_comp["tempo_decorrido"])
         elif "tempo_decorrido" in tempos_comp:
-            tempo_decorrido_s = int(tempos_comp["tempo_decorrido"])
-        elif ciclo_completo and (us, ciclo) in diario_decorrido:
-            tempo_decorrido_s = diario_decorrido[(us, ciclo)]
+            comp_decorrido = int(tempos_comp["tempo_decorrido"])
+
+        tempo_decorrido_parcial_complemento_s: int | None = None
+        if ciclo_completo:
+            if comp_decorrido is not None:
+                tempo_decorrido_s: int | None = comp_decorrido
+            elif (us, ciclo) in diario_decorrido:
+                tempo_decorrido_s = diario_decorrido[(us, ciclo)]
+            else:
+                tempo_decorrido_s = None
         else:
             tempo_decorrido_s = None
+            if comp_decorrido is not None:
+                tempo_decorrido_parcial_complemento_s = comp_decorrido
 
         # Papéis
         papeis: dict[str, str] = {}
@@ -1011,8 +1153,10 @@ def consolidar_medicao(
                 lacunas.append("analise_antecipada_em_aberto")
         if not ciclo_completo:
             lacunas.append("ciclo_incompleto")
-        if not recorrencia_coberta:
+        if cobertura_recorrencia_status == "ausente":
             lacunas.append("recorrencia_sem_cobertura")
+        elif cobertura_recorrencia_status == "parcial":
+            lacunas.append("recorrencia_cobertura_parcial")
         if tempo_decorrido_s is None:
             lacunas.append("tempo_decorrido_desconhecido")
         if planejamento_s is None:
@@ -1060,6 +1204,7 @@ def consolidar_medicao(
                 "prs_observadas": sorted(prs_obs),
                 "prs_aprovadas": sorted(prs_aprov.keys()),
                 "cobertura_recorrencia": recorrencia_coberta,
+                "cobertura_recorrencia_status": cobertura_recorrencia_status,
                 "classes_recorrentes": classes_recorrentes_val,
                 "classes_recorrentes_detalhe": classes_recorrentes_detalhe,
                 "decisoes_classe": len(decisoes_por_ciclo.get((us, ciclo), set())),
@@ -1067,6 +1212,7 @@ def consolidar_medicao(
                 "defeitos_pos_aprovacao": defeitos_pos_aprovacao,
                 "tempos_s": {
                     "tempo_decorrido_s": tempo_decorrido_s,
+                    "tempo_decorrido_parcial_complemento_s": tempo_decorrido_parcial_complemento_s,
                     "caminho_critico_s": caminho_critico_s,
                     "planejamento_s": planejamento_s,
                     "execucao_s": execucao_s,
@@ -1085,7 +1231,13 @@ def consolidar_medicao(
     rodadas_codigo_lista = [
         r["rodadas_codigo"] for r in registros_ciclo if r["rodadas_codigo"] > 0
     ]
-    com_cobertura_rec = [r for r in registros_ciclo if r["cobertura_recorrencia"]]
+    com_cobertura_rec = [
+        r for r in registros_ciclo if r["cobertura_recorrencia_status"] == "completa"
+    ]
+    parcial_rec = [
+        r for r in registros_ciclo if r["cobertura_recorrencia_status"] == "parcial"
+    ]
+    observados_rec = com_cobertura_rec + parcial_rec
     com_pos_aprov = [
         r for r in registros_ciclo if r["defeitos_pos_aprovacao"] is not None
     ]
@@ -1105,16 +1257,15 @@ def consolidar_medicao(
             r["retries_ci_ignorados"] for r in registros_ciclo
         ),
         "ciclos_com_cobertura_recorrencia": len(com_cobertura_rec),
+        "ciclos_recorrencia_parcial": len(parcial_rec),
         "ciclos_sem_cobertura_recorrencia": len(registros_ciclo) - len(com_cobertura_rec),
         "total_classes_recorrentes": (
-            sum(r["classes_recorrentes"] for r in com_cobertura_rec)
-            if com_cobertura_rec
+            sum(r["classes_recorrentes"] for r in observados_rec)
+            if observados_rec
             else None
         ),
         "total_regressoes": (
-            sum(r["regressoes"] for r in com_cobertura_rec)
-            if com_cobertura_rec
-            else None
+            sum(r["regressoes"] for r in observados_rec) if observados_rec else None
         ),
         "defeitos_pos_aprovacao_observados": (
             sum(r["defeitos_pos_aprovacao"] for r in com_pos_aprov)
@@ -1167,7 +1318,10 @@ def consolidar_medicao(
 
         cadastros_sem_rodadas = sum(1 for x in itens if x["rodadas_codigo"] == 0)
         incompletos = sum(1 for x in itens if not x["ciclo_completo"])
-        com_rec_g = [x for x in itens if x["cobertura_recorrencia"]]
+        com_rec_g = [x for x in itens if x["cobertura_recorrencia_status"] == "completa"]
+        parcial_rec_g = [x for x in itens if x["cobertura_recorrencia_status"] == "parcial"]
+        obs_rec_g = com_rec_g + parcial_rec_g
+        ausente_rec_g = len(itens) - len(obs_rec_g)
         sem_rec_g = len(itens) - len(com_rec_g)
         us_sem_pos = len(us_rodadas_totais) - len(us_defeitos_elegiveis)
 
@@ -1182,8 +1336,14 @@ def consolidar_medicao(
             limites.append(f"{us_com_reabertura} US com reabertura (consolidada por US)")
         if incompletos:
             limites.append(f"{incompletos} ciclo(s) incompleto(s)")
-        if sem_rec_g:
-            limites.append(f"{sem_rec_g}/{len(itens)} ciclo(s) sem cobertura de recorrência")
+        if parcial_rec_g:
+            limites.append(
+                f"{len(parcial_rec_g)}/{len(itens)} ciclo(s) com cobertura parcial de recorrência"
+            )
+        if ausente_rec_g:
+            limites.append(
+                f"{ausente_rec_g}/{len(itens)} ciclo(s) sem cobertura de recorrência"
+            )
         if us_sem_pos:
             limites.append(
                 f"{us_sem_pos}/{len(us_rodadas_totais)} US medida(s) sem verificação pós-aprovação"
@@ -1208,14 +1368,15 @@ def consolidar_medicao(
                 "max_rodadas_codigo": max(us_rodadas_totais) if us_rodadas_totais else None,
                 "total_devolucoes": sum(x["devolucoes"] for x in itens),
                 "ciclos_com_cobertura_recorrencia": len(com_rec_g),
+                "ciclos_recorrencia_parcial": len(parcial_rec_g),
                 "ciclos_sem_cobertura_recorrencia": sem_rec_g,
                 "total_classes_recorrentes": (
-                    sum(x["classes_recorrentes"] for x in com_rec_g)
-                    if com_rec_g
+                    sum(x["classes_recorrentes"] for x in obs_rec_g)
+                    if obs_rec_g
                     else None
                 ),
                 "total_regressoes": (
-                    sum(x["regressoes"] for x in com_rec_g) if com_rec_g else None
+                    sum(x["regressoes"] for x in obs_rec_g) if obs_rec_g else None
                 ),
                 "defeitos_pos_aprovacao_total": (
                     sum(us_defeitos_elegiveis) if us_defeitos_elegiveis else None
@@ -1395,9 +1556,13 @@ def fmt_val(v: Any) -> str:
     return str(v)
 
 
-def fmt_cobertura(valor: int | None, cobertos: int, total: int) -> str:
-    if valor is None or cobertos == 0:
+def fmt_cobertura(
+    valor: int | None, cobertos: int, total: int, parciais: int = 0
+) -> str:
+    if valor is None or (cobertos == 0 and parciais == 0):
         return f"desconhecido (0/{total} cobertos)"
+    if parciais > 0:
+        return f"{valor} ({cobertos} completos, {parciais} parciais de {total})"
     return f"{valor} ({cobertos}/{total} cobertos)"
 
 
@@ -1430,8 +1595,8 @@ def renderizar_markdown(relatorio: dict[str, Any]) -> str:
         f"(mediana: **{fmt_val(res['mediana_rodadas_codigo'])}**)",
         f"- Devoluções: **{res['total_devolucoes']}** "
         f"(código: {res['total_devolucoes_codigo']}; retries de CI ignorados: {res['total_retries_ci_ignorados']})",
-        f"- Classes recorrentes por PR: **{fmt_cobertura(res['total_classes_recorrentes'], res['ciclos_com_cobertura_recorrencia'], total_ciclos)}** · "
-        f"Regressões: **{fmt_cobertura(res['total_regressoes'], res['ciclos_com_cobertura_recorrencia'], total_ciclos)}**",
+        f"- Classes recorrentes por PR: **{fmt_cobertura(res['total_classes_recorrentes'], res['ciclos_com_cobertura_recorrencia'], total_ciclos, res['ciclos_recorrencia_parcial'])}** · "
+        f"Regressões: **{fmt_cobertura(res['total_regressoes'], res['ciclos_com_cobertura_recorrencia'], total_ciclos, res['ciclos_recorrencia_parcial'])}**",
         f"- Defeitos relevantes após aprovação: **{fmt_cobertura(res['defeitos_pos_aprovacao_observados'], res['ciclos_com_verificacao_pos_aprovacao'], total_ciclos)}**",
         f"- Mediana de tempo decorrido (ciclos completos): **{fmt_duracao(res['mediana_tempo_decorrido_s'])}** · "
         f"Mediana de caminho crítico (união): **{fmt_duracao(res['mediana_caminho_critico_s'])}**",
@@ -1453,10 +1618,20 @@ def renderizar_markdown(relatorio: dict[str, Any]) -> str:
             if c["papeis"]
             else "desconhecido"
         )
+        cls_txt = (
+            f"{c['classes_recorrentes']} (parcial)"
+            if c["cobertura_recorrencia_status"] == "parcial"
+            else fmt_val(c["classes_recorrentes"])
+        )
+        reg_txt = (
+            f"{c['regressoes']} (parcial)"
+            if c["cobertura_recorrencia_status"] == "parcial"
+            else fmt_val(c["regressoes"])
+        )
         linhas.append(
             f"| {fmt_val(c['onda_id'])} | `{c['us']}` | {c['ciclo']} | {c['complexidade']} | "
             f"{c['fluxo']} | {'sim' if c['ciclo_completo'] else 'não'} | {c['rodadas_codigo']} | "
-            f"{c['devolucoes']} | {fmt_val(c['classes_recorrentes'])} | {fmt_val(c['regressoes'])} | "
+            f"{c['devolucoes']} | {cls_txt} | {reg_txt} | "
             f"{fmt_val(c['defeitos_pos_aprovacao'])} | {analise_txt} | {papeis_txt} |"
         )
 
@@ -1505,11 +1680,13 @@ def renderizar_markdown(relatorio: dict[str, Any]) -> str:
             g["total_classes_recorrentes"],
             g["ciclos_com_cobertura_recorrencia"],
             g["cadastros_ciclos"],
+            g["ciclos_recorrencia_parcial"],
         )
         rec_reg = fmt_cobertura(
             g["total_regressoes"],
             g["ciclos_com_cobertura_recorrencia"],
             g["cadastros_ciclos"],
+            g["ciclos_recorrencia_parcial"],
         )
         lim_txt = "; ".join(g["limites_dos_dados"]) if g["limites_dos_dados"] else "nenhum"
         linhas.append(

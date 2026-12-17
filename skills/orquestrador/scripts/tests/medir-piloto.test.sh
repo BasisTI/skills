@@ -496,6 +496,78 @@ EOF
 OUT_M1_PARC=$(python3 "$SCRIPT" --metricas "$TMP/s2-met-154.json" --contrato-comportamento "$TMP/matriz-154.md" --recorrencia "$TMP/m1-rec.json" --formato json)
 assert_eq "M1: PR do cabeçalho + outra PR aprovada -> aprovacao_parcial=true" "$(jq -r '.ciclos[0].aprovacao_parcial' <<<"$OUT_M1_PARC")" "true"
 
+# 6f. Matriz R3 — cobertura_recorrencia (ausente, parcial, completa, menores em aprovação, exportação defasada)
+cat >"$TMP/r3-154-met.json" <<'EOF'
+{
+  "revisoes": [
+    {"us": "orq/154", "onda_id": 451, "ciclo": 1, "rodada": 1, "resultado": "devolvida", "achados": {"bloqueante": 0, "serio": 2, "menor": 2}},
+    {"us": "orq/154", "onda_id": 451, "ciclo": 1, "rodada": 2, "resultado": "devolvida", "achados": {"bloqueante": 0, "serio": 1, "menor": 1}}
+  ]
+}
+EOF
+cat >"$TMP/r3-154-rec-r1.json" <<'EOF'
+{
+  "achados": [
+    {"us": "orq/154", "ciclo": 1, "rodada": 1, "pr_url": "https://github.com/basisti/skills/pull/103", "classe_causa": "c1", "variante": "v1", "regressao": false, "falso_aceite": false},
+    {"us": "orq/154", "ciclo": 1, "rodada": 1, "pr_url": "https://github.com/basisti/skills/pull/103", "classe_causa": "c2", "variante": "v1", "regressao": false, "falso_aceite": false},
+    {"us": "orq/154", "ciclo": 1, "rodada": 1, "pr_url": "https://github.com/basisti/skills/pull/103", "classe_causa": "c3", "variante": "v1", "regressao": false, "falso_aceite": false},
+    {"us": "orq/154", "ciclo": 1, "rodada": 1, "pr_url": "https://github.com/basisti/skills/pull/103", "classe_causa": "c4", "variante": "v1", "regressao": false, "falso_aceite": false}
+  ]
+}
+EOF
+OUT_R3_PARC=$(python3 "$SCRIPT" --metricas "$TMP/r3-154-met.json" --recorrencia "$TMP/r3-154-rec-r1.json" --formato json)
+assert_eq "R3 S1 exportação defasada: cobertura=false status=parcial" "$(jq -r '.ciclos[0] | "\(.cobertura_recorrencia)|\(.cobertura_recorrencia_status)"' <<<"$OUT_R3_PARC")" "false|parcial"
+assert_eq "R3 S1 exportação defasada: preserva observados=0 com lacuna parcial" "$(jq -r '.ciclos[0] | "\(.classes_recorrentes)|\(.lacunas | index("recorrencia_cobertura_parcial") != null)"' <<<"$OUT_R3_PARC")" "0|true"
+assert_eq "R3 S1 resumo: ciclos_recorrencia_parcial=1" "$(jq -r '.resumo.ciclos_recorrencia_parcial' <<<"$OUT_R3_PARC")" "1"
+
+cat >"$TMP/r3-153-met.json" <<'EOF'
+{
+  "revisoes": [
+    {"us": "orq/153", "onda_id": 451, "ciclo": 1, "rodada": 1, "resultado": "aprovada", "achados": {"bloqueante": 0, "serio": 0, "menor": 2}}
+  ]
+}
+EOF
+OUT_R3_153=$(python3 "$SCRIPT" --metricas "$TMP/r3-153-met.json" --formato json)
+assert_eq "R3 S1 aprovação com 2 menores sem recorrência: ausente e classes=null" "$(jq -r '.ciclos[0] | "\(.cobertura_recorrencia)|\(.cobertura_recorrencia_status)|\(.classes_recorrentes)"' <<<"$OUT_R3_153")" "false|ausente|null"
+
+# 6g. Matriz R3 — tempo_decorrido em reabertura (recorte nova onda, combinado, falta de âncora e sem vazamento)
+cat >"$TMP/r3-reab-c2.json" <<'EOF'
+[
+  {"id": 10, "ts": "2026-12-17T09:59:00Z", "onda_id": 451, "us": "orq/200", "tipo": "us.status", "detalhe": {"de": "done", "para": "wait", "status": "wait", "ciclo": 2}},
+  {"id": 11, "ts": "2026-12-17T10:00:00Z", "onda_id": 451, "us": "orq/200", "tipo": "us.status", "detalhe": {"de": "wait", "para": "exec", "status": "exec"}},
+  {"id": 12, "ts": "2026-12-17T12:20:00Z", "onda_id": 451, "us": "orq/200", "tipo": "us.status", "detalhe": {"de": "rev", "para": "done", "status": "done"}}
+]
+EOF
+OUT_R3_REC=$(python3 "$SCRIPT" --metricas "$TMP/reabertura.json" --diario "$TMP/r3-reab-c2.json" --formato json)
+assert_eq "R3 S3 diário só do ciclo 2 em métricas c1+c2: [null, 8400]" "$(jq -r '[.ciclos[] | .tempos_s.tempo_decorrido_s] | @json' <<<"$OUT_R3_REC")" "[null,8400]"
+
+cat >"$TMP/r3-reab-comb.json" <<'EOF'
+[
+  {"id": 1, "ts": "2026-12-16T08:00:00Z", "onda_id": 450, "us": "orq/200", "tipo": "us.status", "detalhe": {"de": "wait", "para": "exec", "status": "exec"}},
+  {"id": 2, "ts": "2026-12-16T09:00:00Z", "onda_id": 450, "us": "orq/200", "tipo": "us.status", "detalhe": {"de": "rev", "para": "done", "status": "done"}},
+  {"id": 10, "ts": "2026-12-17T10:00:00Z", "onda_id": 451, "us": "orq/200", "tipo": "us.status", "detalhe": {"de": "done", "para": "exec", "status": "exec", "ciclo": 2, "forcado": true}},
+  {"id": 12, "ts": "2026-12-17T12:20:00Z", "onda_id": 451, "us": "orq/200", "tipo": "us.status", "detalhe": {"de": "rev", "para": "done", "status": "done"}}
+]
+EOF
+OUT_R3_COMB=$(python3 "$SCRIPT" --metricas "$TMP/reabertura.json" --diario "$TMP/r3-reab-comb.json" --formato json)
+assert_eq "R3 S3 diário combinado c1+c2 (reabertura forçada): [3600, 8400]" "$(jq -r '[.ciclos[] | .tempos_s.tempo_decorrido_s] | @json' <<<"$OUT_R3_COMB")" "[3600,8400]"
+
+cat >"$TMP/r3-sem-ancora.json" <<'EOF'
+[
+  {"id": 20, "ts": "2026-12-17T10:00:00Z", "onda_id": 451, "us": "orq/200", "tipo": "us.status", "detalhe": {"de": "exec", "para": "rev", "status": "rev"}},
+  {"id": 21, "ts": "2026-12-17T11:00:00Z", "onda_id": 451, "us": "orq/200", "tipo": "us.status", "detalhe": {"de": "rev", "para": "done", "status": "done"}}
+]
+EOF
+OUT_R3_SEMANC=$(python3 "$SCRIPT" --metricas "$TMP/reabertura.json" --diario "$TMP/r3-sem-ancora.json" --formato json)
+assert_eq "R3 S3 diário recortado sem âncora: [null, null]" "$(jq -r '[.ciclos[] | .tempos_s.tempo_decorrido_s] | @json' <<<"$OUT_R3_SEMANC")" "[null,null]"
+
+# 6h. R3 Menor — complemento de tempo_decorrido em ciclo incompleto preserva tempo_decorrido_s=null
+cat >"$TMP/r3-comp-inc.json" <<'EOF'
+{"us": "orq/145", "ciclo": 1, "tempos_s": {"tempo_decorrido": 83491}}
+EOF
+OUT_R3_INC=$(python3 "$SCRIPT" --metricas "$EXEMPLO_DIR/metricas-onda-436.json" --complemento "$TMP/r3-comp-inc.json" --us orq/145 --formato json)
+assert_eq "R3 menor: ciclo incompleto mantém tempo_decorrido_s=null e separa parcial=83491" "$(jq -r '.ciclos[0].tempos_s | "\(.tempo_decorrido_s)|\(.tempo_decorrido_parcial_complemento_s)"' <<<"$OUT_R3_INC")" "null|83491"
+
 # 7. Coleta somente leitura via mock de `orq`
 cat >"$TMP/orq-mock" <<EOF
 #!/bin/bash
