@@ -47,7 +47,7 @@ obrigatorios = [
     "falha",
     "nao_alcancou_etapa_alvo",
     "orq us status",
-    "orq us renovar",
+    "orq reserva renovar --status",
     "TestStatusMesmoAgente",
     "TestRenovacaoMesmoAgente",
     "TestStatusTrocaAgenteMesmoPane",
@@ -64,6 +64,10 @@ obrigatorios = [
 faltando = [item for item in obrigatorios if item not in texto]
 if faltando:
     print(f"FAIL modelo sem itens obrigatorios: {faltando}")
+    sys.exit(1)
+
+if "orq us renovar" in texto:
+    print("FAIL modelo contem comando inexistente 'orq us renovar'")
     sys.exit(1)
 
 arquivos = [
@@ -294,7 +298,7 @@ else
   fail "novo SHA deveria ser aceito: $out_new_sha"
 fi
 
-# 4. Cenário reproduzível da regra #144 em status e renovacao (estado persistido, diário, métricas e nao_alcancou_etapa_alvo)
+# 4. Cenário reproduzível da regra #144 em `orq us status` e `orq reserva renovar --status` (estado persistido, diário, métricas e nao_alcancou_etapa_alvo)
 python3 - "$TMP/sim144.json" <<'PY' || falhas=$((falhas + 1))
 import copy
 import json
@@ -313,7 +317,7 @@ def salvar(estado):
     db_file.write_text(json.dumps(estado), encoding="utf-8")
 
 def aplicar_regra(caminho, *, agente, modelo, esforco=None):
-    """Mesma regra compartilhada entre status e renovacao."""
+    """Mesma regra compartilhada entre `orq us status` e `orq reserva renovar --status`."""
     estado = carregar()
     if estado is None:
         return {"classificacao": "nao_alcancou_etapa_alvo", "motivo": "banco_nao_inicializado"}
@@ -342,29 +346,29 @@ def aplicar_regra(caminho, *, agente, modelo, esforco=None):
     return {"classificacao": "sucesso", "idempotente": False}
 
 # Caso que não alcançou a etapa alvo (banco não inicializado)
-r_setup = aplicar_regra("renovacao", agente="exec-a", modelo="m1", esforco="high")
+r_setup = aplicar_regra("orq reserva renovar --status", agente="exec-a", modelo="m1", esforco="high")
 assert r_setup["classificacao"] == "nao_alcancou_etapa_alvo", r_setup
 
 # Inicializa estado persistido
 salvar({"pane": {"agente": "exec-a", "modelo": "m1", "esforco": "medium"}, "diario": [], "metricas": {"m1": 1}})
 
-# 1) Mesmo agente em status e renovacao
-assert aplicar_regra("status", agente="exec-a", modelo="m1", esforco="high")["classificacao"] == "sucesso"
-assert aplicar_regra("renovacao", agente="exec-a", modelo="m1", esforco="medium")["classificacao"] == "sucesso"
+# 1) Mesmo agente em `orq us status` e `orq reserva renovar --status`
+assert aplicar_regra("orq us status", agente="exec-a", modelo="m1", esforco="high")["classificacao"] == "sucesso"
+assert aplicar_regra("orq reserva renovar --status", agente="exec-a", modelo="m1", esforco="medium")["classificacao"] == "sucesso"
 
 # 2) Esforço omitido com mesmo agente preserva esforço nos dois caminhos
-assert aplicar_regra("status", agente="exec-a", modelo="m1", esforco=None)["idempotente"] is True
-assert aplicar_regra("renovacao", agente="exec-a", modelo="m1", esforco=None)["idempotente"] is True
+assert aplicar_regra("orq us status", agente="exec-a", modelo="m1", esforco=None)["idempotente"] is True
+assert aplicar_regra("orq reserva renovar --status", agente="exec-a", modelo="m1", esforco=None)["idempotente"] is True
 assert carregar()["pane"]["esforco"] == "medium"
 
 # 3) Recusa seguida de ação válida preserva estado persistido, diário e métricas intactos
 antes = copy.deepcopy(carregar())
-rec = aplicar_regra("renovacao", agente="exec-b", modelo="m2", esforco="invalido")
+rec = aplicar_regra("orq reserva renovar --status", agente="exec-b", modelo="m2", esforco="invalido")
 assert rec["classificacao"] == "recusa_esperada"
 assert carregar() == antes, "recusa alterou estado persistido, diário ou métricas"
 
 # Ação válida seguinte (troca de agente no mesmo pane com esforço omitido -> não herda esforço de m1)
-ok_troca = aplicar_regra("renovacao", agente="exec-b", modelo="m2", esforco=None)
+ok_troca = aplicar_regra("orq reserva renovar --status", agente="exec-b", modelo="m2", esforco=None)
 assert ok_troca["classificacao"] == "sucesso"
 pos_troca = carregar()
 assert pos_troca["pane"] == {"agente": "exec-b", "modelo": "m2", "esforco": None}
@@ -373,20 +377,20 @@ assert pos_troca["metricas"]["m1"] == 3 and pos_troca["metricas"]["m2"] == 1
 
 # 4) Repetição idempotente não duplica diário nem métricas
 antes_rep = copy.deepcopy(carregar())
-assert aplicar_regra("status", agente="exec-b", modelo="m2", esforco=None)["idempotente"] is True
-assert aplicar_regra("renovacao", agente="exec-b", modelo="m2", esforco=None)["idempotente"] is True
+assert aplicar_regra("orq us status", agente="exec-b", modelo="m2", esforco=None)["idempotente"] is True
+assert aplicar_regra("orq reserva renovar --status", agente="exec-b", modelo="m2", esforco=None)["idempotente"] is True
 assert carregar() == antes_rep
 
-# 5) Reinício (nova leitura limpa do arquivo persistido) mantém invariantes e aplica nova troca via status
+# 5) Reinício (nova leitura limpa do arquivo persistido) mantém invariantes e aplica nova troca via `orq us status`
 recarregado = json.loads(db_file.read_text(encoding="utf-8"))
 assert recarregado == antes_rep
-assert aplicar_regra("status", agente="exec-c", modelo="m3", esforco="low")["classificacao"] == "sucesso"
+assert aplicar_regra("orq us status", agente="exec-c", modelo="m3", esforco="low")["classificacao"] == "sucesso"
 final = carregar()
 assert final["pane"] == {"agente": "exec-c", "modelo": "m3", "esforco": "low"}
 assert final["diario"][-1]["modelo_antes"] == "m2"
 assert final["metricas"] == {"m1": 3, "m2": 1, "m3": 1}
 
-print("ok   regra #144 verificada em status e renovacao (mesmo agente, troca, esforco omitido, recusa+valida, repeticao, reinicio e nao_alcancou_etapa_alvo)")
+print("ok   regra #144 verificada em orq us status e orq reserva renovar --status (mesmo agente, troca, esforco omitido, recusa+valida, repeticao, reinicio e nao_alcancou_etapa_alvo)")
 PY
 
 if [ "$falhas" -gt 0 ]; then
