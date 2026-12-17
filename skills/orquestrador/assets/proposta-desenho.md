@@ -2,7 +2,7 @@
 
 Modelo preenchido pelo executor antes de codificar nas US classificadas como `media` (fluxo `roteiro`) ou `alta` (fluxo `antecipado`), conforme [revisão prévia](../references/revisao-previa.md). Grave de forma atômica em `<pasta da US>/revisao-previa/proposta-desenho.md` (via `.proposta-desenho.md.tmp` e `mv`). Esta etapa é somente leitura sobre o código alvo: não commite implementação nem abra MR/PR de código.
 
-- **Identidade:** onda, US (`<projeto> #<ref>`), ciclo (`1`), complexidade (`media` | `alta`), fluxo (`roteiro` | `antecipado`).
+- **Identidade:** onda, US (`<projeto> #<ref>`), ciclo (ciclo da US na Central), complexidade (`media` | `alta`), fluxo (`roteiro` | `antecipado`).
 - **Executor:** alias, harness, modelo, família e pane (`<workspace>/<pane>`, com o id entre parênteses, [como citar](../SKILL.md#como-citar-um-pane)).
 - **Janela da proposta:** `inicio` e `fim` com fuso em RFC3339 (`AAAA-MM-DDTHH:MM:SS±HH:MM`).
 - **Base lida:** story, critérios de aceite, branch base, SHA base, ADRs, arquivos e referências consultados.

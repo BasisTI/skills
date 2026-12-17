@@ -2,7 +2,7 @@
 
 Modelo preenchido pelo revisor independente (de família distinta da do executor) no fluxo `antecipado` (complexidade `alta`), conforme [revisão prévia](../references/revisao-previa.md). Grave de forma atômica em `<pasta da US>/revisao-previa/parecer-desenho.md` (via `.parecer-desenho.md.tmp` e `mv`). Esta etapa é somente leitura: não edite código, não abra discussão em MR/PR de código e não consuma a revisão R1.
 
-- **Identidade:** onda, US (`<projeto> #<ref>`), ciclo (`1`), complexidade (`alta`), fluxo (`antecipado`).
+- **Identidade:** onda, US (`<projeto> #<ref>`), ciclo (ciclo da US na Central), complexidade (`alta`), fluxo (`antecipado`).
 - **Revisor:** alias, harness, modelo, família (distinta da do executor), papel (`qa-adversarial`) e pane (`<workspace>/<pane>`, com o id entre parênteses, [como citar](../SKILL.md#como-citar-um-pane)).
 - **Proposta avaliada:** caminho de `revisao-previa/proposta-desenho.md`, branch base e SHA base conferidos.
 - **Janela do parecer:** `inicio` e `fim` com fuso em RFC3339 (`AAAA-MM-DDTHH:MM:SS±HH:MM`).
@@ -30,7 +30,7 @@ Modelo preenchido pelo revisor independente (de família distinta da do executor
 
 ## Fronteira com a revisão de código
 
-- Este parecer pertence à etapa prévia (ciclo 1), não conta como revisão de código, não registra aprovação por SHA e preserva integralmente a revisão completa na R1, a verificação das correções e do delta nas rodadas seguintes e a autonomia do revisor para apontar defeitos reais.
+- Este parecer pertence à etapa prévia (análise única no ciclo da US na Central), não conta como revisão de código, não registra aprovação por SHA e preserva integralmente a revisão completa na R1, a verificação das correções e do delta nas rodadas seguintes e a autonomia do revisor para apontar defeitos reais.
 
 ## Aviso ao coordenador
 

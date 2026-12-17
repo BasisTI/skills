@@ -68,8 +68,8 @@ else:
     if campos["revisor"] == "n/a":
         print("revisor não pode ser n/a em fluxo antecipado")
         sys.exit(1)
-if campos["ciclo"] != "1":
-    print(f"ciclo={campos['ciclo']} excede limite de 1 ciclo")
+if not re.match(r"^[1-9]\d*$", campos["ciclo"]):
+    print(f"ciclo inválido (esperado inteiro >= 1 da US na Central): {campos['ciclo']}")
     sys.exit(1)
 
 rfc3339 = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(Z|[+-]\d{2}:\d{2})$")
@@ -138,9 +138,13 @@ assert_grep "sinal identidade" "Identidade" "$REF"
 assert_grep "sinal recuperação" "Recuperação" "$REF"
 assert_grep "sinal migração" "Migração" "$REF"
 assert_grep "sinal integração entre repositórios" "Integração entre repositórios" "$REF"
-assert_grep "exemplo ilustrativo US #143" "US #143" "$REF"
-assert_grep "exemplo ilustrativo US #144" "US #144" "$REF"
+assert_grep "exemplo ilustrativo US #143" "US #143.*checks de CI homônimos concorrentes" "$REF"
+assert_grep "exemplo ilustrativo US #144" "US #144.*identidade da tentativa nos caminhos de status e renovação" "$REF"
 assert_grep "exemplo ilustrativo US #145" "US #145" "$REF"
+assert_grep "ciclo da US na Central" "ciclo da US na Central" "$REF"
+assert_grep "operação antes do SHA sem --sha" "sem \`--sha\`" "$REF"
+assert_grep "sem duas reservas simultâneas" "duas reservas de agente simultâneas" "$REF"
+assert_grep "sem retomada automática sem despacho válido" "retomada automática.*despacho válido" "$REF"
 assert_grep "limite de 1 análise e 1 consolidação" "uma análise.*uma consolidação" "$REF"
 assert_grep "preservação R1 completa" "revisão R1 continua completa" "$REF"
 assert_grep "modelo proposta: caminhos" "## Caminhos e componentes afetados" "$PROP"
@@ -216,7 +220,7 @@ fi
 US3="$TMP/orq/TG-903"
 mkdir -p "$US3/revisao-previa" "$US3/implementacao/r1"
 
-# Reaproveita scripts/selecionar-alias.py sem alterar o schema do contrato JSON
+# Reaproveita scripts/selecionar-alias.py ANTES do SHA (sem --sha) sem alterar o schema do contrato JSON
 CONTRATO_JSON="$US3/contrato-execucao.json"
 python3 "$SELECIONAR" \
   --config "$EXAMPLE_TOML" \
@@ -227,13 +231,17 @@ python3 "$SELECIONAR" \
   --us 903 \
   --rodada 1 \
   --base origin/main \
-  --sha 6675df5000000000000000000000000000000000 \
   --saida "$CONTRATO_JSON" >/dev/null
+
+python3 "$SELECIONAR" \
+  --config "$EXAMPLE_TOML" \
+  --validar-contrato "$CONTRATO_JSON" \
+  --base origin/main >/dev/null
 
 FAM_REV=$(jq -r '.escolhido.familia' "$CONTRATO_JSON")
 VERSAO_JSON=$(jq -r '.versao_contrato' "$CONTRATO_JSON")
 if [ "$FAM_REV" != "claude" ] && [ -n "$FAM_REV" ] && [ "$VERSAO_JSON" != "null" ]; then
-  pass "Caso 3: seleção de revisor via selecionar-alias.py mantém contrato JSON intacto e família distinta ($FAM_REV)"
+  pass "Caso 3: seleção e validação sem --sha via selecionar-alias.py mantém contrato JSON intacto e família distinta ($FAM_REV)"
 else
   fail "Caso 3: contrato JSON ou família inválida (fam=$FAM_REV versao=$VERSAO_JSON)"
 fi
@@ -312,24 +320,24 @@ mkdir -p "$US4/revisao-previa" "$US4/pendencias"
 
 cat >"$US4/revisao-previa/proposta-desenho.md" <<'EOF'
 # Proposta de desenho (etapa prévia)
-- **Identidade:** onda 451, orq #904, ciclo 1, alta, antecipado
+- **Identidade:** onda 451, orq #904, ciclo 2 (ciclo da US na Central), alta, antecipado
 ## Caminhos e componentes afetados
-- Migração de formato legado (perfil ilustrativo US #144): remover campo antigo na R1.
+- Identidade da tentativa nos caminhos de status e renovação (perfil ilustrativo US #144): alterar formato do identificador sem convivência com leitores antigos.
 EOF
 
 cat >"$US4/revisao-previa/parecer-desenho.md" <<'EOF'
 # Parecer de desenho (etapa prévia)
-- **Identidade:** onda 451, orq #904, ciclo 1, alta, antecipado
+- **Identidade:** onda 451, orq #904, ciclo 2 (ciclo da US na Central), alta, antecipado
 - **Veredito do desenho:** impasse_para_decisao
 ## Divergências que exigem decisão humana
-- Remover o campo antigo quebra consumidores que ainda não migraram; critérios não definem janela de convivência.
+- Alterar o identificador sem convivência quebra consultas de status e renovação de tentativas em andamento; critérios não definem janela de transição.
 EOF
 
 cat >"$US4/contrato-comportamento.md" <<'EOF'
 # Contrato de comportamento — orq #904
 - **onda:** 451
 - **US:** orq #904
-- **ciclo:** 1
+- **ciclo:** 2
 - **complexidade:** alta
 - **fluxo:** antecipado
 - **inicio:** 2026-12-17T14:00:00-03:00
@@ -338,31 +346,31 @@ cat >"$US4/contrato-comportamento.md" <<'EOF'
 - **revisor:** revisao-padrao (gpt-6.3-astra, gpt)
 
 ## Estado
-Bloqueado por decisão humana (pendência `compatibilidade-campo-legado`). Implementação afetada não iniciada; ciclo 2 de parecer não aberto.
+Bloqueado por decisão humana (pendência `compatibilidade-identidade-tentativa`). Implementação afetada não iniciada; segunda análise de parecer não aberta.
 EOF
 
-cat >"$US4/pendencias/compatibilidade-campo-legado.md" <<'EOF'
+cat >"$US4/pendencias/compatibilidade-identidade-tentativa.md" <<'EOF'
 ---
 tipo: decisao
-titulo: Manter compatibilidade do campo legado na migração da TG-904?
+titulo: Manter convivência da identidade da tentativa em status e renovação na TG-904?
 autor: orq-revisao-previa
 opcoes:
   - id: 1
-    titulo: Manter leitura retrocompatível por uma janela
-    descricao: Evita quebra de consumidores antigos ao custo de manter parser duplo temporário.
+    titulo: Aceitar formato antigo e novo durante a transição
+    descricao: Evita falha em tentativas em andamento ao custo de normalizar ambos os formatos temporariamente.
     recomendada: true
   - id: 2
-    titulo: Remover o campo antigo imediatamente
-    descricao: Simplifica o código, mas exige atualização coordenada de todos os consumidores.
+    titulo: Trocar o formato imediatamente
+    descricao: Simplifica os caminhos de status e renovação, mas invalida tentativas já abertas.
 ---
 ## Contexto
-Na etapa prévia (ciclo 1), executor e revisor divergiram sobre manter ou remover o campo legado.
+Na etapa prévia (ciclo 2 da US na Central), executor e revisor divergiram sobre manter convivência na identidade da tentativa.
 ## Pergunta
 Qual política de compatibilidade adotar antes de iniciar a implementação R1?
 ## Recomendação
-Opção 1, preservando consumidores ativos durante a migração.
+Opção 1, preservando tentativas ativas durante a transição.
 ## O que fica bloqueado
-Início da implementação R1 da parte de migração da orq #904.
+Início da implementação R1 dos caminhos de status e renovação da orq #904.
 ## Evidências
 - revisao-previa/proposta-desenho.md
 - revisao-previa/parecer-desenho.md
@@ -372,13 +380,13 @@ EOF
 if validar_contrato_piloto "$US4/contrato-comportamento.md" "alta" "antecipado" "revisao-padrao" && \
    [ ! -d "$US4/implementacao/r1" ] && \
    [ ! -e "$US4/revisao-previa/parecer-desenho-r2.md" ] && \
-   grep -q "^tipo: decisao$" "$US4/pendencias/compatibilidade-campo-legado.md" && \
-   grep -q "^## Contexto$" "$US4/pendencias/compatibilidade-campo-legado.md" && \
-   grep -q "^## Pergunta$" "$US4/pendencias/compatibilidade-campo-legado.md" && \
-   grep -q "^## Recomendação$" "$US4/pendencias/compatibilidade-campo-legado.md" && \
-   grep -q "^## O que fica bloqueado$" "$US4/pendencias/compatibilidade-campo-legado.md" && \
-   grep -q "^## Evidências$" "$US4/pendencias/compatibilidade-campo-legado.md"; then
-  pass "Caso 4 (alta/impasse): sem ciclo 2, sem R1 afetada e pendência válida gerada"
+   grep -q "^tipo: decisao$" "$US4/pendencias/compatibilidade-identidade-tentativa.md" && \
+   grep -q "^## Contexto$" "$US4/pendencias/compatibilidade-identidade-tentativa.md" && \
+   grep -q "^## Pergunta$" "$US4/pendencias/compatibilidade-identidade-tentativa.md" && \
+   grep -q "^## Recomendação$" "$US4/pendencias/compatibilidade-identidade-tentativa.md" && \
+   grep -q "^## O que fica bloqueado$" "$US4/pendencias/compatibilidade-identidade-tentativa.md" && \
+   grep -q "^## Evidências$" "$US4/pendencias/compatibilidade-identidade-tentativa.md"; then
+  pass "Caso 4 (alta/impasse): ciclo da US na Central, sem 2ª análise, sem R1 afetada e pendência válida gerada"
 else
   fail "Caso 4 (alta/impasse)"
 fi
