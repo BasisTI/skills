@@ -20,7 +20,7 @@ Antes de despachar, leia as instruções canônicas do alvo. Recupere decisões 
 ## Fluxo e referências
 
 0. Com `init` como argumento (`/orquestrador init`), conduza o [início guiado](references/inicio.md): projeto, épico opcional e prontidão das US, só com leituras, até a criação da onda.
-1. Confira story, critérios, branch base e dependências; prepare o pacote e o worktree: [despacho](references/despacho.md). Várias stories entregues de uma vez, com autorização declarada, formam uma [onda](references/ondas.md).
+1. Confira story, critérios, branch base e dependências; no pré-voo, classifique a complexidade (`simples`, `media` ou `alta`), registre a justificativa e escolha o fluxo (`direto`, `roteiro` ou `antecipado`) conforme [revisão prévia](references/revisao-previa.md); prepare o pacote e o worktree: [despacho](references/despacho.md). Em `media` ou `alta`, conduza a etapa prévia (proposta, parecer independente na `alta` e consolidação em `contrato-comportamento.md` na pasta da US) antes de codificar a R1, separada da contagem de revisões de código e da aprovação por SHA. Várias stories entregues de uma vez, com autorização declarada, formam uma [onda](references/ondas.md).
 2. Resolva um alias separado e de **família distinta** entre quem implementou o delta e quem revisa ([separação de famílias](references/configuracao.md#separação-de-famílias-executor-e-revisor)). Honre escolhas explícitas e preferências persistentes dentro do contrato de famílias; conflito com a barreira de família exige decisão explícita de exceção. "Despacha" sem par indicado usa o [par padrão](references/despacho.md#par-padrão), sem perguntar.
 3. Se houver planejamento independente, ofereça conversa em outro pane: [planejamento](references/planejamento.md).
 4. Lance e acompanhe a rodada: [acompanhamento](references/acompanhamento.md). Lance, avise e consulte workers pelo [`scripts/herdr-workers.sh`](scripts/herdr-workers.sh) (`start`, `prompt`, `estado`; sempre JSON), não por comando montado na hora. Leia a skill `herdr` antes de controlar panes; sem ambiente Herdr ativo, informe a limitação.
@@ -54,6 +54,7 @@ Para a pessoa (chat, relatório, pendência, pacote, aviso), o pane do Herdr é 
 - [Configuração](references/configuracao.md) e [exemplo TOML](assets/orquestrador.example.toml).
 - [Registro na Central](references/central.md).
 - Perfis: [Claude Code](references/harnesses/claude-code.md), [Codex](references/harnesses/codex.md) e [agy](references/harnesses/agy.md).
+- [Revisão técnica prévia](references/revisao-previa.md) e modelos próprios: [proposta de desenho](assets/proposta-desenho.md) e [parecer de desenho](assets/parecer-desenho.md).
 - Pacotes: [implementação](assets/pacote-implementacao.md), [revisão](assets/pacote-revisao.md), [planejamento](assets/pacote-planejamento.md).
 - [Relatório do worker](assets/relatorio-worker.md) e [retorno do planejamento](assets/retorno-planejamento.md).
 - Papel do planejador: [`agents/planejador.md`](../../agents/planejador.md) ([planejamento](references/planejamento.md)).
