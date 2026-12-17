@@ -596,16 +596,23 @@ def classificar_cobertura_recorrencia(
     - `ausente`: sem completude comprovada e sem nenhuma evidência observada -> desconhecido (`None`).
     """
     tem_evidencia_observada = bool(tem_registro_recorrencia or regressoes_extra > 0)
+    rodadas_rec_obs = {r for r in achados_por_rodada if r > 0} | {
+        r for r in rodadas_em_avaliacoes if r > 0
+    }
 
     if recorrencia_verificada is True:
         return "completa", True
 
     if revs:
+        rodadas_revs: set[int] = set()
         rodadas_exigem_rec = 0
         rodadas_rec_completas = 0
         rodadas_rec_parciais = 0
+        contradicao_zero = False
         for r in revs:
             r_num = int(r.get("rodada") or 0)
+            if r_num > 0:
+                rodadas_revs.add(r_num)
             ach_obj = r.get("achados")
             reg_n = achados_por_rodada.get(r_num, 0)
             em_av = r_num in rodadas_em_avaliacoes
@@ -616,6 +623,8 @@ def classificar_cobertura_recorrencia(
                     + int(ach_obj.get("menor", 0))
                 )
                 if esperados == 0:
+                    if reg_n > 0 or em_av:
+                        contradicao_zero = True
                     continue
                 rodadas_exigem_rec += 1
                 if reg_n >= esperados or (reg_n == 0 and em_av):
@@ -627,8 +636,11 @@ def classificar_cobertura_recorrencia(
                 if reg_n > 0 or em_av:
                     rodadas_rec_completas += 1
 
+        rodadas_rec_sem_resumo = rodadas_rec_obs - rodadas_revs
         if (
             recorrencia_verificada is not False
+            and not rodadas_rec_sem_resumo
+            and not contradicao_zero
             and (rodadas_exigem_rec == 0 or rodadas_rec_completas == rodadas_exigem_rec)
         ):
             return "completa", True
@@ -637,10 +649,11 @@ def classificar_cobertura_recorrencia(
         return "ausente", False
 
     if rodadas_totais > 0:
-        if recorrencia_verificada is not False:
-            if devolucoes == 0:
+        rodadas_rec_acima_metricas = any(r > rodadas_totais for r in rodadas_rec_obs)
+        if recorrencia_verificada is not False and not rodadas_rec_acima_metricas:
+            if devolucoes == 0 and not rodadas_rec_obs:
                 return "completa", True
-            if tem_registro_recorrencia and len(achados_por_rodada) >= devolucoes:
+            if tem_registro_recorrencia and devolucoes > 0 and len(rodadas_rec_obs) >= devolucoes:
                 return "completa", True
         if tem_evidencia_observada:
             return "parcial", True

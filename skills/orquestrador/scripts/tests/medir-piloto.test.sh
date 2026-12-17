@@ -639,6 +639,76 @@ EOF
 OUT_R4_NULL=$(python3 "$SCRIPT" --metricas "$TMP/r4-sem-achados.json" --formato json)
 assert_eq "R4 métricas com achados=null: ausente e classes=null" "$(jq -r '.ciclos[0] | "\(.cobertura_recorrencia_status)|\(.classes_recorrentes)"' <<<"$OUT_R4_NULL")" "ausente|null"
 
+# 6j. R5 confronto bidirecional de rodadas (revs ⊂ rec, avaliações extras, mesmo tamanho divergente, 0/0/0 sem registro, verificação complementar)
+cat >"$TMP/r5-rec-4r.json" <<'EOF'
+{
+  "achados": [
+    {"us": "orq/154", "ciclo": 1, "rodada": 1, "pr_url": "https://github.com/basisti/skills/pull/103", "classe_causa": "c1", "variante": "v1", "regressao": false, "falso_aceite": false},
+    {"us": "orq/154", "ciclo": 1, "rodada": 1, "pr_url": "https://github.com/basisti/skills/pull/103", "classe_causa": "c2", "variante": "v1", "regressao": false, "falso_aceite": false},
+    {"us": "orq/154", "ciclo": 1, "rodada": 1, "pr_url": "https://github.com/basisti/skills/pull/103", "classe_causa": "c3", "variante": "v1", "regressao": false, "falso_aceite": false},
+    {"us": "orq/154", "ciclo": 1, "rodada": 1, "pr_url": "https://github.com/basisti/skills/pull/103", "classe_causa": "c4", "variante": "v1", "regressao": false, "falso_aceite": false},
+    {"us": "orq/154", "ciclo": 1, "rodada": 2, "pr_url": "https://github.com/basisti/skills/pull/103", "classe_causa": "c1", "variante": "v2", "regressao": false, "falso_aceite": false},
+    {"us": "orq/154", "ciclo": 1, "rodada": 2, "pr_url": "https://github.com/basisti/skills/pull/103", "classe_causa": "c5", "variante": "v1", "regressao": false, "falso_aceite": false},
+    {"us": "orq/154", "ciclo": 1, "rodada": 3, "pr_url": "https://github.com/basisti/skills/pull/103", "classe_causa": "c1", "variante": "v3", "regressao": false, "falso_aceite": false},
+    {"us": "orq/154", "ciclo": 1, "rodada": 4, "pr_url": "https://github.com/basisti/skills/pull/103", "classe_causa": "c1", "variante": "v4", "regressao": true, "falso_aceite": false}
+  ]
+}
+EOF
+OUT_R5_DEF=$(python3 "$SCRIPT" --metricas "$TMP/r3-154-met.json" --recorrencia "$TMP/r5-rec-4r.json" --formato json)
+assert_eq "R5 2 métricas + 4 rodadas rec: parcial preservando rodadas=2 e classes=1" "$(jq -r '.ciclos[0] | "\(.cobertura_recorrencia_status)|\(.rodadas_totais)|\(.classes_recorrentes)|\(.regressoes)"' <<<"$OUT_R5_DEF")" "parcial|2|1|1"
+assert_eq "R5 2 métricas + 4 rodadas rec: resumo e grupo parciais=1" "$(jq -r '"\(.resumo.ciclos_recorrencia_completa)|\(.resumo.ciclos_recorrencia_parcial)|\(.comparacao_por_complexidade_fluxo[0].ciclos_recorrencia_parcial)"' <<<"$OUT_R5_DEF")" "0|1|1"
+OUT_R5_DEF_MD=$(python3 "$SCRIPT" --metricas "$TMP/r3-154-met.json" --recorrencia "$TMP/r5-rec-4r.json" --formato markdown)
+assert_eq "R5 Markdown: exibe 1 (parcial) e 1 (0 completos, 1 parciais de 1)" "$(grep -c '1 (0 completos, 1 parciais de 1)' <<<"$OUT_R5_DEF_MD")" "2"
+
+# R5 avaliações indicando rodada 3 sem resumo em métricas R1-R2
+cat >"$TMP/r5-av-extra.json" <<'EOF'
+{
+  "avaliacoes": [
+    {"us": "orq/154", "ciclo": 1, "pr_url": "https://github.com/basisti/skills/pull/103", "classe_causa": "c1", "ocorrencias_rodadas": 3, "rodadas": [1, 2, 3]}
+  ]
+}
+EOF
+OUT_R5_AV=$(python3 "$SCRIPT" --metricas "$TMP/r3-154-met.json" --recorrencia "$TMP/r5-av-extra.json" --formato json)
+assert_eq "R5 avaliacoes com rodada 3 sem resumo: parcial e classes=1" "$(jq -r '.ciclos[0] | "\(.cobertura_recorrencia_status)|\(.classes_recorrentes)"' <<<"$OUT_R5_AV")" "parcial|1"
+
+# R5 recortes de mesmo tamanho com identificadores divergentes: métricas {1, 2} vs recorrência {1, 3}
+cat >"$TMP/r5-div-met.json" <<'EOF'
+{
+  "revisoes": [
+    {"us": "orq/601", "onda_id": 451, "ciclo": 1, "rodada": 1, "resultado": "devolvida", "achados": {"bloqueante": 1, "serio": 0, "menor": 0}},
+    {"us": "orq/601", "onda_id": 451, "ciclo": 1, "rodada": 2, "resultado": "aprovada", "achados": {"bloqueante": 0, "serio": 0, "menor": 0}}
+  ]
+}
+EOF
+cat >"$TMP/r5-div-rec.json" <<'EOF'
+{
+  "achados": [
+    {"us": "orq/601", "ciclo": 1, "rodada": 1, "pr_url": "https://github.com/basisti/skills/pull/106", "classe_causa": "x", "variante": "v1", "regressao": false, "falso_aceite": false},
+    {"us": "orq/601", "ciclo": 1, "rodada": 3, "pr_url": "https://github.com/basisti/skills/pull/106", "classe_causa": "x", "variante": "v2", "regressao": false, "falso_aceite": false}
+  ]
+}
+EOF
+OUT_R5_DIV=$(python3 "$SCRIPT" --metricas "$TMP/r5-div-met.json" --recorrencia "$TMP/r5-div-rec.json" --formato json)
+assert_eq "R5 mesmo tamanho {1,2} vs {1,3}: parcial e classes=1" "$(jq -r '.ciclos[0] | "\(.cobertura_recorrencia_status)|\(.classes_recorrentes)"' <<<"$OUT_R5_DIV")" "parcial|1"
+
+# R5 alinhamento completo sem exigir registro em rodada 0/0/0 (R1 tem 1 achado, R2 tem 0/0/0)
+cat >"$TMP/r5-ok-rec.json" <<'EOF'
+{
+  "achados": [
+    {"us": "orq/601", "ciclo": 1, "rodada": 1, "pr_url": "https://github.com/basisti/skills/pull/106", "classe_causa": "x", "variante": "v1", "regressao": false, "falso_aceite": false}
+  ]
+}
+EOF
+OUT_R5_OK=$(python3 "$SCRIPT" --metricas "$TMP/r5-div-met.json" --recorrencia "$TMP/r5-ok-rec.json" --formato json)
+assert_eq "R5 alinhado sem exigir registro em R2 0/0/0: completa e classes=0" "$(jq -r '.ciclos[0] | "\(.cobertura_recorrencia_status)|\(.classes_recorrentes)"' <<<"$OUT_R5_OK")" "completa|0"
+
+# R5 verificação complementar explícita (recorrencia_verificada=true) sobre defasado -> completa
+cat >"$TMP/r5-verif.json" <<'EOF'
+{"us": "orq/154", "ciclo": 1, "recorrencia_verificada": true}
+EOF
+OUT_R5_VERIF=$(python3 "$SCRIPT" --metricas "$TMP/r3-154-met.json" --recorrencia "$TMP/r5-rec-4r.json" --complemento "$TMP/r5-verif.json" --formato json)
+assert_eq "R5 verificação complementar explícita: completa e classes=1" "$(jq -r '.ciclos[0] | "\(.cobertura_recorrencia_status)|\(.classes_recorrentes)"' <<<"$OUT_R5_VERIF")" "completa|1"
+
 # 7. Coleta somente leitura via mock de `orq`
 cat >"$TMP/orq-mock" <<EOF
 #!/bin/bash
