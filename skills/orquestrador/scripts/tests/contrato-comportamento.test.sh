@@ -55,8 +55,11 @@ obrigatorios = [
     "--reserva",
     "--geracao",
     "divergencia_modelo",
+    "contrato_divergente",
     "us.despacho_divergencia",
     "reserva.renovar",
+    "us.go:511-539",
+    "despacho_test.go:292-301",
     "PostgreSQL",
     "TestCLIR17RenovarEsforcoEMesmoPane",
     "TestAchadosR17RenovarPreservaEsforcoDaDecisao",
@@ -334,7 +337,7 @@ else
   fail "novo SHA deveria ser aceito: $out_new_sha"
 fi
 
-# 4. Simulação reproduzível (fixture JSON alinhada a orq/internal/central) cobrindo caminhos distintos + controles negativos S2
+# 4. Fixtures pequenas ancoradas nos testes Go reais (despacho.go, reserva.go, us.go, despacho_test.go, despacho_r17_test.go) + controles negativos S1/S2/M1
 python3 - "$TMP/sim144" <<'PY' || falhas=$((falhas + 1))
 import copy
 import json
@@ -346,11 +349,10 @@ base_dir.mkdir(parents=True, exist_ok=True)
 
 
 class FixtureCentral144:
-    """Simulação em JSON alinhada a despacho.go/reserva.go (não substitui PostgreSQL nem a Central real)."""
+    """Fixture JSON enxuta alinhada aos contratos Go do consumidor (não substitui PostgreSQL nem a Central real)."""
 
     def __init__(self, path: Path):
         self.path = path
-        self.tick = 100
 
     def carregar(self):
         if not self.path.exists():
@@ -362,10 +364,12 @@ class FixtureCentral144:
 
     def inicializar_apos_r1_liberada(self):
         st = {
+            "clock": 100,
             "ciclo": 1,
             "us": {
                 "status": "exec",
                 "rodada": 1,
+                "pane": "w1:p31",
                 "modelo_executor": "gemini-4-neon-medium",
                 "esforco_executor": "medium",
                 "modelo_revisor": "gpt-6.3-astra-medium",
@@ -382,9 +386,7 @@ class FixtureCentral144:
                 "1:1": {"reserva_id": 1, "geracao": 1, "modelo": "gpt-6.3-astra-medium", "esforco": "medium", "resultado": "devolvida"}
             },
             "diario": [],
-            "metricas_por_modelo": {
-                "gpt-6.3-astra-medium|medium": 1,
-            },
+            "metricas_por_modelo": {"gpt-6.3-astra-medium|medium": 1},
         }
         self.salvar(st)
 
@@ -402,21 +404,17 @@ class FixtureCentral144:
         self.salvar(st)
 
     def _resolver_identidade(self, st, *, papel, rodada, reserva_id, geracao, mod_decl, esf_decl):
-        # Ordem de resolverIdentidadeTentativaTx (despacho.go:1999-2036)
+        # resolverIdentidadeTentativaTx (despacho.go:1999-2036)
         mod, esf = mod_decl, esf_decl
         if papel == "revisao" and rodada >= 1:
             dec = st["revisao_rodada"].get(f"{st['ciclo']}:{rodada}")
             if dec and dec["reserva_id"] == reserva_id and dec["geracao"] == geracao:
-                if mod is None:
-                    mod = dec["modelo"]
-                if esf is None:
-                    esf = dec["esforco"]
+                mod = dec["modelo"] if mod is None else mod
+                esf = dec["esforco"] if esf is None else esf
         dc = st["despacho_controle"].get(str(reserva_id))
         if dc and not dc["divergencia"]:
-            if mod is None:
-                mod = dc["modelo_observado"]
-            if esf is None:
-                esf = dc["esforco_observado"]
+            mod = dc["modelo_observado"] if mod is None else mod
+            esf = dc["esforco_observado"] if esf is None else esf
         return mod, esf
 
     def executar_renovar_reserva(
@@ -439,33 +437,42 @@ class FixtureCentral144:
         if not res or not res["ativa"] or res["geracao"] != geracao:
             return {"classificacao": "recusa_escopo", "caminho": "orq reserva renovar --status", "motivo": "reserva_invalida"}
 
-        # Recusa de escopo sem efeitos (reserva.go:1225-1230)
         if contrato is not None:
-            if papel and contrato["papel"] != papel:
+            # Escopo da renovação vs contrato (reserva.go:1225-1230)
+            if (papel and contrato["papel"] != papel) or (rodada and contrato["rodada"] != rodada):
                 return {"classificacao": "recusa_escopo", "caminho": "orq reserva renovar --status", "motivo": "contrato_divergente"}
-            if rodada and contrato["rodada"] != rodada:
-                return {"classificacao": "recusa_escopo", "caminho": "orq reserva renovar --status", "motivo": "contrato_divergente"}
+
+            # Contrato vinculado é imutável na mesma reserva (despacho.go:693-722, despacho_test.go:292-301)
+            existente = st["despacho_controle"].get(str(reserva_id))
+            if existente is not None:
+                mesmo = (
+                    existente["papel"] == contrato["papel"]
+                    and existente["rodada"] == contrato["rodada"]
+                    and existente["esperado_modelo"] == contrato["modelo"]
+                    and existente["esperado_esforco"] == (contrato.get("esforco") or "")
+                )
+                if not mesmo:
+                    return {"classificacao": "recusa_contrato_imutavel", "caminho": "orq reserva renovar --status", "motivo": "contrato_divergente"}
 
             obs = observado or {}
             divergente = False
             motivo = ""
             if obs.get("modelo") != contrato["modelo"]:
-                divergente = True
-                motivo = "modelo_divergente"
+                divergente, motivo = True, "modelo_divergente"
             elif contrato.get("esforco"):
                 if not obs.get("esforco"):
-                    divergente = True
-                    motivo = "esforco_ausente"
+                    divergente, motivo = True, "esforco_ausente"
                 elif obs.get("esforco") != contrato["esforco"]:
-                    divergente = True
-                    motivo = "esforco_divergente"
+                    divergente, motivo = True, "esforco_divergente"
 
-            # Conferência persiste em despacho_controle e grava evento (despacho.go:750-810, reserva.go:1235-1243)
+            # Persiste contrato esperado + resultado da conferência (despacho.go:750-810, reserva.go:1235-1243)
             st["despacho_controle"][str(reserva_id)] = {
                 "reserva_id": reserva_id,
                 "geracao": geracao,
                 "papel": contrato["papel"],
                 "rodada": contrato["rodada"],
+                "esperado_modelo": contrato["modelo"],
+                "esperado_esforco": contrato.get("esforco") or "",
                 "divergencia": divergente,
                 "resolvido_em": None,
                 "pane_observado": pane,
@@ -477,14 +484,13 @@ class FixtureCentral144:
                 st["diario"].append({"tipo": "us.despacho_divergencia", "reserva_id": reserva_id, "geracao": geracao, "motivo": motivo})
                 self.salvar(st)
                 return {"classificacao": "divergencia_persistida", "caminho": "orq reserva renovar --status", "motivo": "divergencia_modelo"}
-            else:
-                # Conferência positiva resolve divergências abertas do mesmo papel (despacho.go:783-792)
-                for dc in st["despacho_controle"].values():
-                    if dc["papel"] == contrato["papel"] and dc["divergencia"] and dc["resolvido_em"] is None:
-                        dc["resolvido_em"] = self.tick
-                st["diario"].append({"tipo": "us.despacho_conferido", "reserva_id": reserva_id, "geracao": geracao})
 
-        # Bloqueio por divergência aberta antes de transitar status (reserva.go:1254)
+            st["clock"] += 1
+            for dc in st["despacho_controle"].values():
+                if dc["papel"] == contrato["papel"] and dc["divergencia"] and dc["resolvido_em"] is None:
+                    dc["resolvido_em"] = st["clock"]
+            st["diario"].append({"tipo": "us.despacho_conferido", "reserva_id": reserva_id, "geracao": geracao})
+
         if status_us is not None:
             for dc in st["despacho_controle"].values():
                 if dc["divergencia"] and dc["resolvido_em"] is None:
@@ -499,185 +505,188 @@ class FixtureCentral144:
                 mod_decl=(observado or {}).get("modelo"),
                 esf_decl=(observado or {}).get("esforco") or None,
             )
-            st["us"]["status"] = status_us
-            if rodada:
-                st["us"]["rodada"] = rodada
-            st["us"]["modelo_revisor"] = mod
-            st["us"]["esforco_revisor"] = esf
-            st["us"]["modelo"] = mod
-            st["us"]["esforco"] = esf
+            st["us"].update({
+                "status": status_us,
+                "rodada": rodada or st["us"]["rodada"],
+                "pane": pane,
+                "modelo_revisor": mod,
+                "esforco_revisor": esf,
+                "modelo": mod,
+                "esforco": esf,
+            })
             st["diario"].append({"tipo": "us.status", "caminho": "orq reserva renovar --status", "reserva_id": reserva_id, "geracao": geracao, "modelo": mod, "esforco": esf})
 
-        self.tick += 1
+        # Relógio monotônico persistido no JSON (não reinicia após releitura)
+        st["clock"] += 1
         res["pane"] = pane
-        res["renovada_em"] = self.tick
-        res["vence_em"] = self.tick + 300
+        res["renovada_em"] = st["clock"]
+        res["vence_em"] = st["clock"] + 300
         st["diario"].append({"tipo": "reserva.renovar", "reserva_id": reserva_id, "geracao": geracao, "vence_em": res["vence_em"]})
         self.salvar(st)
         return {"classificacao": "sucesso", "caminho": "orq reserva renovar --status"}
 
-    def executar_us_status(
-        self,
-        *,
-        status,
-        rodada,
-        reserva_id,
-        geracao,
-        pane,
-        papel="revisao",
-        modelo=None,
-        esforco=None,
-    ):
+    def executar_us_status(self, *, status, rodada, reserva_id, geracao, pane, papel="revisao", modelo=None, esforco=None):
         st = self.carregar()
         if st is None:
             return {"classificacao": "nao_alcancou_etapa_alvo", "caminho": "orq us status", "motivo": "armazenamento_ausente"}
 
         res = st["reservas"].get(str(reserva_id))
         dc = st["despacho_controle"].get(str(reserva_id))
-        # Recusa de escopo antes de mutar (despacho.go:2038+)
         if not res or res["geracao"] != geracao or not dc or dc["rodada"] != rodada or dc["papel"] != papel:
             return {"classificacao": "recusa_escopo", "caminho": "orq us status", "motivo": "escopo_divergente"}
         if dc["divergencia"] and dc["resolvido_em"] is None:
             return {"classificacao": "bloqueado_divergencia", "caminho": "orq us status", "motivo": "divergencia_aberta"}
 
         mod, esf = self._resolver_identidade(
-            st,
-            papel=papel,
-            rodada=rodada,
-            reserva_id=reserva_id,
-            geracao=geracao,
-            mod_decl=modelo,
-            esf_decl=esforco,
+            st, papel=papel, rodada=rodada, reserva_id=reserva_id, geracao=geracao, mod_decl=modelo, esf_decl=esforco
         )
-        st["us"]["status"] = status
-        st["us"]["rodada"] = rodada
-        st["us"]["modelo_revisor"] = mod
-        st["us"]["esforco_revisor"] = esf
-        st["us"]["modelo"] = mod
-        st["us"]["esforco"] = esf
+        novo_us = dict(st["us"])
+        novo_us.update({
+            "status": status,
+            "rodada": rodada,
+            "pane": pane,
+            "modelo_revisor": mod,
+            "esforco_revisor": esf,
+            "modelo": mod,
+            "esforco": esf,
+        })
+        # Sem mudança efetiva -> inerte, sem novo evento no diário (us.go:511-539, despacho_r17_test.go:213-218)
+        if novo_us == st["us"]:
+            return {"classificacao": "sucesso", "caminho": "orq us status", "alterada": False}
+
+        st["us"] = novo_us
         st["diario"].append({"tipo": "us.status", "caminho": "orq us status", "reserva_id": reserva_id, "geracao": geracao, "pane": pane, "modelo": mod, "esforco": esf})
         self.salvar(st)
-        return {"classificacao": "sucesso", "caminho": "orq us status"}
+        return {"classificacao": "sucesso", "caminho": "orq us status", "alterada": True}
 
 
 def executar_bateria(caminhos_ativos):
-    """Executa cenários independentes por caminho e retorna cobertura observada."""
+    """Executa fixtures pequenas e independentes por cenário/caminho e retorna cobertura observada."""
     cobertura = set()
 
-    # 1. Caso nao_alcancou_etapa_alvo (armazenamento ausente) nos dois caminhos
+    # Caso 0: nao_alcancou_etapa_alvo nos dois caminhos
     fx_vazio = FixtureCentral144(base_dir / "ausente.json")
     if "orq reserva renovar --status" in caminhos_ativos:
         assert fx_vazio.executar_renovar_reserva(reserva_id=2, geracao=2, pane="w1:p32", status_us="rev")["classificacao"] == "nao_alcancou_etapa_alvo"
     if "orq us status" in caminhos_ativos:
         assert fx_vazio.executar_us_status(status="rev", rodada=2, reserva_id=2, geracao=2, pane="w1:p32")["classificacao"] == "nao_alcancou_etapa_alvo"
 
-    # 2. Caminho `orq reserva renovar --status` (S1 + S2 + omissão inválida/válida + recusa escopo + repetição + reinício JSON)
+    # Caminho 1: `orq reserva renovar --status`
     if "orq reserva renovar --status" in caminhos_ativos:
-        p_ren = base_dir / "renovar.json"
-        p_ren.unlink(missing_ok=True)
-        fx = FixtureCentral144(p_ren)
-        fx.inicializar_apos_r1_liberada()
+        # Fixture 1A: recusa de escopo + contrato imutável após divergencia_modelo + reconferência no mesmo contrato
+        p_rec = base_dir / "renovar-reconferencia.json"
+        p_rec.unlink(missing_ok=True)
+        fx_rec = FixtureCentral144(p_rec)
+        fx_rec.inicializar_apos_r1_liberada()
+        c2_medium = {"papel": "revisao", "rodada": 2, "modelo": "gpt-6.3-astra-high", "esforco": "medium"}
         c2_sem_esf = {"papel": "revisao", "rodada": 2, "modelo": "gpt-6.3-astra-high", "esforco": ""}
-        c2_com_esf = {"papel": "revisao", "rodada": 2, "modelo": "gpt-6.3-astra-high", "esforco": "medium"}
 
-        # Recusa de escopo sem efeitos (contrato_divergente)
-        antes_esc = copy.deepcopy(fx.carregar())
-        r_esc = fx.executar_renovar_reserva(reserva_id=2, geracao=2, pane="w1:p31", status_us="rev", papel="implementacao", rodada=2, contrato=c2_sem_esf, observado={"modelo": "gpt-6.3-astra-high"})
-        assert r_esc["classificacao"] == "recusa_escopo"
-        assert fx.carregar() == antes_esc
+        # Recusa de escopo sem efeitos (papel divergente)
+        antes_esc = copy.deepcopy(fx_rec.carregar())
+        r_esc = fx_rec.executar_renovar_reserva(reserva_id=2, geracao=2, pane="w1:p31", status_us="rev", papel="implementacao", rodada=2, contrato=c2_medium, observado={"modelo": "gpt-6.3-astra-high", "esforco": "medium"})
+        assert r_esc["classificacao"] == "recusa_escopo" and fx_rec.carregar() == antes_esc
 
-        # Omissão inválida (contrato exige medium, observado omite) -> divergencia_modelo persistida + us.despacho_divergencia
-        antes_div = copy.deepcopy(fx.carregar())
-        r_div = fx.executar_renovar_reserva(reserva_id=2, geracao=2, pane="w1:p31", status_us="rev", papel="revisao", rodada=2, contrato=c2_com_esf, observado={"modelo": "gpt-6.3-astra-high"})
+        # Omissão inválida em contrato que exige medium -> divergencia_modelo persistida + us.despacho_divergencia
+        antes_div = copy.deepcopy(fx_rec.carregar())
+        r_div = fx_rec.executar_renovar_reserva(reserva_id=2, geracao=2, pane="w1:p31", status_us="rev", papel="revisao", rodada=2, contrato=c2_medium, observado={"modelo": "gpt-6.3-astra-high"})
         assert r_div["classificacao"] == "divergencia_persistida"
-        pos_div = fx.carregar()
+        pos_div = fx_rec.carregar()
         assert pos_div["despacho_controle"]["2"]["divergencia"] is True
+        assert pos_div["despacho_controle"]["2"]["esperado_esforco"] == "medium"
         assert pos_div["diario"][-1]["tipo"] == "us.despacho_divergencia"
         assert pos_div["us"] == antes_div["us"] and pos_div["revisao_rodada"] == antes_div["revisao_rodada"]
 
-        # Troca de produtor reutilizando w1:p31 com contrato sem esforço (reconferência positiva resolve divergência e NÃO herda medium de R1)
-        r_troca = fx.executar_renovar_reserva(reserva_id=2, geracao=2, pane="w1:p31", status_us="rev", papel="revisao", rodada=2, contrato=c2_sem_esf, observado={"modelo": "gpt-6.3-astra-high"})
-        assert r_troca["classificacao"] == "sucesso"
-        st_troca = fx.carregar()
-        assert st_troca["us"]["modelo_revisor"] == "gpt-6.3-astra-high"
-        assert st_troca["us"]["esforco_revisor"] is None
-        assert st_troca["us"]["modelo_executor"] == "gemini-4-neon-medium"
+        # Controle negativo S1-A: tentar trocar contrato (sem esforço) na mesma reserva falha com contrato_divergente e NÃO apaga divergência
+        r_troca_c = fx_rec.executar_renovar_reserva(reserva_id=2, geracao=2, pane="w1:p31", status_us="rev", papel="revisao", rodada=2, contrato=c2_sem_esf, observado={"modelo": "gpt-6.3-astra-high"})
+        assert r_troca_c["classificacao"] == "recusa_contrato_imutavel" and r_troca_c["motivo"] == "contrato_divergente"
+        assert fx_rec.carregar() == pos_div
 
-        # Mesmo produtor (2,2) grava decisão com high -> renovar --status omitindo esforço preserva high
-        fx.registrar_revisao(rodada=2, reserva_id=2, geracao=2, modelo="gpt-6.3-astra-high", esforco="high")
-        r_pres = fx.executar_renovar_reserva(reserva_id=2, geracao=2, pane="w1:p31", status_us="rev", papel="revisao", rodada=2, contrato=c2_sem_esf, observado={"modelo": "gpt-6.3-astra-high"})
-        assert r_pres["classificacao"] == "sucesso"
-        st_pres = fx.carregar()
-        assert st_pres["us"]["esforco_revisor"] == "high" and st_pres["us"]["esforco"] == "high"
+        # Reconferência positiva no MESMO contrato original (c2_medium + esforco=medium) limpa divergência e aplica ação válida
+        r_ok = fx_rec.executar_renovar_reserva(reserva_id=2, geracao=2, pane="w1:p31", status_us="rev", papel="revisao", rodada=2, contrato=c2_medium, observado={"modelo": "gpt-6.3-astra-high", "esforco": "medium"})
+        assert r_ok["classificacao"] == "sucesso"
+        st_ok = fx_rec.carregar()
+        assert st_ok["despacho_controle"]["2"]["divergencia"] is False
+        assert st_ok["us"]["modelo_revisor"] == "gpt-6.3-astra-high" and st_ok["us"]["esforco_revisor"] == "medium"
 
-        # Repetição de renovar --status: emite us.status + reserva.renovar e atualiza vence_em, mantendo autoria/esforco/revisao_rodada/métricas intactos
-        antes_rep = copy.deepcopy(fx.carregar())
-        vence_antes = antes_rep["reservas"]["2"]["vence_em"]
-        r_rep = fx.executar_renovar_reserva(reserva_id=2, geracao=2, pane="w1:p31", status_us="rev", papel="revisao", rodada=2)
-        assert r_rep["classificacao"] == "sucesso"
-        pos_rep = fx.carregar()
-        assert pos_rep["reservas"]["2"]["vence_em"] > vence_antes
-        novos_tipos = [e["tipo"] for e in pos_rep["diario"][len(antes_rep["diario"]):]]
-        assert novos_tipos == ["us.status", "reserva.renovar"], novos_tipos
-        assert pos_rep["us"] == antes_rep["us"]
-        assert pos_rep["revisao_rodada"] == antes_rep["revisao_rodada"]
-        assert pos_rep["metricas_por_modelo"] == antes_rep["metricas_por_modelo"]
+        # Fixture 1B (caso independente): troca de produtor no mesmo pane w1:p31 com contrato sem esforço + preservação de decisão high + repetição + releitura com relógio crescente
+        p_troca = base_dir / "renovar-troca.json"
+        p_troca.unlink(missing_ok=True)
+        fx_tr = FixtureCentral144(p_troca)
+        fx_tr.inicializar_apos_r1_liberada()
+        r_tr = fx_tr.executar_renovar_reserva(reserva_id=2, geracao=2, pane="w1:p31", status_us="rev", papel="revisao", rodada=2, contrato=c2_sem_esf, observado={"modelo": "gpt-6.3-astra-high"})
+        assert r_tr["classificacao"] == "sucesso"
+        st_tr = fx_tr.carregar()
+        assert st_tr["us"]["modelo_revisor"] == "gpt-6.3-astra-high" and st_tr["us"]["esforco_revisor"] is None
+        assert st_tr["us"]["modelo_executor"] == "gemini-4-neon-medium"
 
-        # Reinício (nova instância relendo JSON do disco) executa renovar --status novamente preservando invariantes
-        fx_pos = FixtureCentral144(p_ren)
-        r_rein = fx_pos.executar_renovar_reserva(reserva_id=2, geracao=2, pane="w1:p31", status_us="rev", papel="revisao", rodada=2)
-        assert r_rein["classificacao"] == "sucesso"
-        assert fx_pos.carregar()["us"]["esforco_revisor"] == "high"
+        # Decisão high do mesmo produtor (2,2) preservada ao renovar omitindo esforço
+        fx_tr.registrar_revisao(rodada=2, reserva_id=2, geracao=2, modelo="gpt-6.3-astra-high", esforco="high")
+        v1 = fx_tr.carregar()["reservas"]["2"]["vence_em"]
+        assert fx_tr.executar_renovar_reserva(reserva_id=2, geracao=2, pane="w1:p31", status_us="rev", papel="revisao", rodada=2, contrato=c2_sem_esf, observado={"modelo": "gpt-6.3-astra-high"})["classificacao"] == "sucesso"
+        v2 = fx_tr.carregar()["reservas"]["2"]["vence_em"]
+        assert v2 > v1 and fx_tr.carregar()["us"]["esforco_revisor"] == "high"
+
+        # Repetição de renovar --status: emite us.status + reserva.renovar e avança vence_em, mantendo autoria/esforco/revisao_rodada/métricas intactos
+        antes_rep = copy.deepcopy(fx_tr.carregar())
+        assert fx_tr.executar_renovar_reserva(reserva_id=2, geracao=2, pane="w1:p31", status_us="rev", papel="revisao", rodada=2)["classificacao"] == "sucesso"
+        pos_rep = fx_tr.carregar()
+        v3 = pos_rep["reservas"]["2"]["vence_em"]
+        assert v3 > v2
+        assert [e["tipo"] for e in pos_rep["diario"][len(antes_rep["diario"]):]] == ["us.status", "reserva.renovar"]
+        assert pos_rep["us"] == antes_rep["us"] and pos_rep["revisao_rodada"] == antes_rep["revisao_rodada"] and pos_rep["metricas_por_modelo"] == antes_rep["metricas_por_modelo"]
+
+        # Releitura do JSON após reinício: relógio continua crescente (v4 > v3), emite eventos próprios e preserva histórico/invariantes
+        fx_pos = FixtureCentral144(p_troca)
+        antes_rein = copy.deepcopy(fx_pos.carregar())
+        assert fx_pos.executar_renovar_reserva(reserva_id=2, geracao=2, pane="w1:p31", status_us="rev", papel="revisao", rodada=2)["classificacao"] == "sucesso"
+        pos_rein = fx_pos.carregar()
+        v4 = pos_rein["reservas"]["2"]["vence_em"]
+        assert v4 > v3, f"validade encurtou apos releitura: {v3} -> {v4}"
+        assert [e["tipo"] for e in pos_rein["diario"][len(antes_rein["diario"]):]] == ["us.status", "reserva.renovar"]
+        assert pos_rein["us"] == antes_rein["us"] and pos_rein["revisao_rodada"] == antes_rein["revisao_rodada"]
         cobertura.add("orq reserva renovar --status")
 
-    # 3. Caminho `orq us status` identificado (--reserva --geracao): troca no mesmo pane, esforço omitido, recusa de escopo + válida, repetição e reinício JSON
+    # Caminho 2: `orq us status` identificado (--reserva --geracao)
     if "orq us status" in caminhos_ativos:
         p_st = base_dir / "status.json"
         p_st.unlink(missing_ok=True)
         fx = FixtureCentral144(p_st)
         fx.inicializar_apos_r1_liberada()
         c2_sem_esf = {"papel": "revisao", "rodada": 2, "modelo": "gpt-6.3-astra-high", "esforco": ""}
-        # Confere reserva (2,2) sem --status (preparo para us status identificado)
         assert fx.executar_renovar_reserva(reserva_id=2, geracao=2, pane="w1:p31", contrato=c2_sem_esf, observado={"modelo": "gpt-6.3-astra-high"})["classificacao"] == "sucesso"
 
-        # Recusa de escopo em `orq us status` (rodada divergente) -> zero efeitos
+        # Recusa de escopo sem efeitos
         antes_esc = copy.deepcopy(fx.carregar())
-        r_esc = fx.executar_us_status(status="rev", rodada=99, reserva_id=2, geracao=2, pane="w1:p31")
-        assert r_esc["classificacao"] == "recusa_escopo"
+        assert fx.executar_us_status(status="rev", rodada=99, reserva_id=2, geracao=2, pane="w1:p31")["classificacao"] == "recusa_escopo"
         assert fx.carregar() == antes_esc
 
-        # Troca de produtor no mesmo pane w1:p31 via `orq us status --reserva 2 --geracao 2` omitindo esforço -> NÃO herda medium de (1,1)
+        # Troca de produtor no mesmo pane w1:p31 sem herdar medium de (1,1) e sem mexer em reserva.vence_em
         vence_antes = fx.carregar()["reservas"]["2"]["vence_em"]
-        r_troca = fx.executar_us_status(status="rev", rodada=2, reserva_id=2, geracao=2, pane="w1:p31")
-        assert r_troca["classificacao"] == "sucesso"
-        st_troca = fx.carregar()
-        assert st_troca["us"]["modelo_revisor"] == "gpt-6.3-astra-high"
-        assert st_troca["us"]["esforco_revisor"] is None
-        assert st_troca["us"]["modelo_executor"] == "gemini-4-neon-medium"
-        assert st_troca["reservas"]["2"]["vence_em"] == vence_antes
-        assert st_troca["diario"][-1]["tipo"] == "us.status"
+        r_tr = fx.executar_us_status(status="rev", rodada=2, reserva_id=2, geracao=2, pane="w1:p31")
+        assert r_tr["classificacao"] == "sucesso" and r_tr["alterada"] is True
+        st_tr = fx.carregar()
+        assert st_tr["us"]["modelo_revisor"] == "gpt-6.3-astra-high" and st_tr["us"]["esforco_revisor"] is None
+        assert st_tr["us"]["modelo_executor"] == "gemini-4-neon-medium"
+        assert st_tr["reservas"]["2"]["vence_em"] == vence_antes
+        assert st_tr["diario"][-1]["tipo"] == "us.status"
 
-        # Mesmo produtor (2,2) com decisão high -> `orq us status` omitindo esforço preserva high
+        # Decisão high do mesmo produtor (2,2) -> status identificado projeta high
         fx.registrar_revisao(rodada=2, reserva_id=2, geracao=2, modelo="gpt-6.3-astra-high", esforco="high")
-        r_pres = fx.executar_us_status(status="rev", rodada=2, reserva_id=2, geracao=2, pane="w1:p31")
-        assert r_pres["classificacao"] == "sucesso"
+        r_pr = fx.executar_us_status(status="rev", rodada=2, reserva_id=2, geracao=2, pane="w1:p31")
+        assert r_pr["classificacao"] == "sucesso" and r_pr["alterada"] is True
         assert fx.carregar()["us"]["esforco_revisor"] == "high"
 
-        # Repetição em `orq us status` preserva autoria, esforço, revisao_rodada, métricas e reserva.vence_em
+        # Repetição de status idêntico -> TOTALMENTE INERTE (inclusive diário intacto: us.go:511-539)
         antes_rep = copy.deepcopy(fx.carregar())
         r_rep = fx.executar_us_status(status="rev", rodada=2, reserva_id=2, geracao=2, pane="w1:p31")
-        assert r_rep["classificacao"] == "sucesso"
-        pos_rep = fx.carregar()
-        assert pos_rep["us"] == antes_rep["us"]
-        assert pos_rep["revisao_rodada"] == antes_rep["revisao_rodada"]
-        assert pos_rep["metricas_por_modelo"] == antes_rep["metricas_por_modelo"]
-        assert pos_rep["reservas"]["2"]["vence_em"] == antes_rep["reservas"]["2"]["vence_em"]
+        assert r_rep["classificacao"] == "sucesso" and r_rep["alterada"] is False
+        assert fx.carregar() == antes_rep
 
-        # Reinício (nova instância relendo JSON do disco) executa `orq us status` novamente preservando invariantes
+        # Releitura do JSON após reinício -> status idêntico continua TOTALMENTE INERTE (inclusive diário intacto)
         fx_pos = FixtureCentral144(p_st)
         r_rein = fx_pos.executar_us_status(status="rev", rodada=2, reserva_id=2, geracao=2, pane="w1:p31")
-        assert r_rein["classificacao"] == "sucesso"
-        assert fx_pos.carregar()["us"]["esforco_revisor"] == "high"
+        assert r_rein["classificacao"] == "sucesso" and r_rein["alterada"] is False
+        assert fx_pos.carregar() == antes_rep
         cobertura.add("orq us status")
 
     return cobertura
@@ -704,7 +713,7 @@ cob_sem_status = executar_bateria({"orq reserva renovar --status"})
 ok_ss, falt_ss = validar_cobertura_obrigatoria(cob_sem_status)
 assert not ok_ss and falt_ss == ["orq us status"], f"controle negativo sem status nao falhou: {falt_ss}"
 
-print("ok   simulação JSON #144 cobriu ambos caminhos distintos (reserva/geração, divergência persistida, repetição e releitura) e controles negativos S2 falham quando falta qualquer caminho")
+print("ok   fixtures JSON #144 cobriram contrato imutável, reconferência no mesmo contrato, troca independente, status idêntico inerte, renovação com validade crescente pós-releitura e controles negativos S1/S2")
 PY
 
 if [ "$falhas" -gt 0 ]; then
