@@ -56,6 +56,8 @@ obrigatorios = [
     "--geracao",
     "divergencia_modelo",
     "contrato_divergente",
+    "divergencia=FALSE",
+    "resolvido_em=NULL",
     "us.despacho_divergencia",
     "reserva.renovar",
     "us.go:511-539",
@@ -487,13 +489,19 @@ class FixtureCentral144:
 
             st["clock"] += 1
             for dc in st["despacho_controle"].values():
-                if dc["papel"] == contrato["papel"] and dc["divergencia"] and dc["resolvido_em"] is None:
+                if (
+                    dc["reserva_id"] != reserva_id
+                    and dc["papel"] == contrato["papel"]
+                    and dc["divergencia"]
+                    and dc["resolvido_em"] is None
+                ):
                     dc["resolvido_em"] = st["clock"]
             st["diario"].append({"tipo": "us.despacho_conferido", "reserva_id": reserva_id, "geracao": geracao})
 
         if status_us is not None:
+            papel_alvo = papel or res["papel"]
             for dc in st["despacho_controle"].values():
-                if dc["divergencia"] and dc["resolvido_em"] is None:
+                if dc["papel"] == papel_alvo and dc["divergencia"] and dc["resolvido_em"] is None:
                     return {"classificacao": "bloqueado_divergencia", "caminho": "orq reserva renovar --status", "motivo": "divergencia_aberta"}
 
             mod, esf = self._resolver_identidade(
@@ -573,11 +581,29 @@ def executar_bateria(caminhos_ativos):
 
     # Caminho 1: `orq reserva renovar --status`
     if "orq reserva renovar --status" in caminhos_ativos:
-        # Fixture 1A: recusa de escopo + contrato imutável após divergencia_modelo + reconferência no mesmo contrato
+        # Fixture 1A: recusa de escopo + contrato imutável após divergencia_modelo + reconferência positiva com invariante P1
         p_rec = base_dir / "renovar-reconferencia.json"
         p_rec.unlink(missing_ok=True)
         fx_rec = FixtureCentral144(p_rec)
         fx_rec.inicializar_apos_r1_liberada()
+        # Semeia dois registros divergentes adicionais:
+        # - reserva 10: mesmo escopo (papel revisao) -> deve receber resolvido_em na reconferência positiva da reserva 2
+        # - reserva 11: outro escopo (papel implementacao) -> deve permanecer intacto (divergencia=True, resolvido_em=None)
+        st_seed = fx_rec.carregar()
+        st_seed["despacho_controle"]["10"] = {
+            "reserva_id": 10, "geracao": 1, "papel": "revisao", "rodada": 2,
+            "esperado_modelo": "gpt-6.3-astra-high", "esperado_esforco": "medium",
+            "divergencia": True, "resolvido_em": None, "pane_observado": "w1:p30",
+            "modelo_observado": "gpt-6.3-astra-high", "esforco_observado": None, "motivo": "esforco_ausente",
+        }
+        st_seed["despacho_controle"]["11"] = {
+            "reserva_id": 11, "geracao": 1, "papel": "implementacao", "rodada": 2,
+            "esperado_modelo": "gemini-4-neon-medium", "esperado_esforco": "medium",
+            "divergencia": True, "resolvido_em": None, "pane_observado": "w1:p10",
+            "modelo_observado": "gemini-4-neon-medium", "esforco_observado": None, "motivo": "esforco_ausente",
+        }
+        fx_rec.salvar(st_seed)
+
         c2_medium = {"papel": "revisao", "rodada": 2, "modelo": "gpt-6.3-astra-high", "esforco": "medium"}
         c2_sem_esf = {"papel": "revisao", "rodada": 2, "modelo": "gpt-6.3-astra-high", "esforco": ""}
 
@@ -592,21 +618,53 @@ def executar_bateria(caminhos_ativos):
         assert r_div["classificacao"] == "divergencia_persistida"
         pos_div = fx_rec.carregar()
         assert pos_div["despacho_controle"]["2"]["divergencia"] is True
+        assert pos_div["despacho_controle"]["2"]["resolvido_em"] is None
         assert pos_div["despacho_controle"]["2"]["esperado_esforco"] == "medium"
         assert pos_div["diario"][-1]["tipo"] == "us.despacho_divergencia"
         assert pos_div["us"] == antes_div["us"] and pos_div["revisao_rodada"] == antes_div["revisao_rodada"]
 
-        # Controle negativo S1-A: tentar trocar contrato (sem esforço) na mesma reserva falha com contrato_divergente e NÃO apaga divergência
+        # Controle negativo S1-A (recusa sem troca): tentar trocar contrato na mesma reserva falha com contrato_divergente e preserva todos os registros
         r_troca_c = fx_rec.executar_renovar_reserva(reserva_id=2, geracao=2, pane="w1:p31", status_us="rev", papel="revisao", rodada=2, contrato=c2_sem_esf, observado={"modelo": "gpt-6.3-astra-high"})
         assert r_troca_c["classificacao"] == "recusa_contrato_imutavel" and r_troca_c["motivo"] == "contrato_divergente"
         assert fx_rec.carregar() == pos_div
 
-        # Reconferência positiva no MESMO contrato original (c2_medium + esforco=medium) limpa divergência e aplica ação válida
+        # Reconferência positiva no MESMO contrato original (c2_medium + esforco=medium)
         r_ok = fx_rec.executar_renovar_reserva(reserva_id=2, geracao=2, pane="w1:p31", status_us="rev", papel="revisao", rodada=2, contrato=c2_medium, observado={"modelo": "gpt-6.3-astra-high", "esforco": "medium"})
         assert r_ok["classificacao"] == "sucesso"
         st_ok = fx_rec.carregar()
-        assert st_ok["despacho_controle"]["2"]["divergencia"] is False
+
+        def verificar_invariante_reconferencia(estado, *, propria_id, mesmo_escopo_id, outro_escopo_id):
+            erros = []
+            dc_p = estado["despacho_controle"][str(propria_id)]
+            dc_m = estado["despacho_controle"][str(mesmo_escopo_id)]
+            dc_o = estado["despacho_controle"][str(outro_escopo_id)]
+            if dc_p["divergencia"] is not False or dc_p["resolvido_em"] is not None:
+                erros.append("propria_reserva_deve_ter_divergencia_false_e_resolvido_em_nulo")
+            if dc_m["divergencia"] is not True or dc_m["resolvido_em"] is None:
+                erros.append("outro_registro_mesmo_escopo_deve_receber_resolvido_em")
+            if dc_o["divergencia"] is not True or dc_o["resolvido_em"] is not None:
+                erros.append("outro_escopo_deve_permanecer_intacto")
+            return erros
+
+        # Invariante P1 satisfeita no estado real produzido:
+        assert verificar_invariante_reconferencia(st_ok, propria_id=2, mesmo_escopo_id=10, outro_escopo_id=11) == []
         assert st_ok["us"]["modelo_revisor"] == "gpt-6.3-astra-high" and st_ok["us"]["esforco_revisor"] == "medium"
+
+        # Controle negativo P1-A: exigir data (resolvido_em != None) na própria reserva 2 DEVE falhar!
+        assert not (st_ok["despacho_controle"]["2"]["resolvido_em"] is not None), "propria reserva nao deve ter resolvido_em preenchido"
+        st_mut_propria = copy.deepcopy(st_ok)
+        st_mut_propria["despacho_controle"]["2"]["resolvido_em"] = 999
+        assert "propria_reserva_deve_ter_divergencia_false_e_resolvido_em_nulo" in verificar_invariante_reconferencia(
+            st_mut_propria, propria_id=2, mesmo_escopo_id=10, outro_escopo_id=11
+        )
+
+        # Controle negativo P1-B: ausência de data no outro registro do mesmo escopo ou vazamento para outro papel DEVE falhar!
+        st_mut_escopo = copy.deepcopy(st_ok)
+        st_mut_escopo["despacho_controle"]["10"]["resolvido_em"] = None
+        st_mut_escopo["despacho_controle"]["11"]["resolvido_em"] = 999
+        erros_mut = verificar_invariante_reconferencia(st_mut_escopo, propria_id=2, mesmo_escopo_id=10, outro_escopo_id=11)
+        assert "outro_registro_mesmo_escopo_deve_receber_resolvido_em" in erros_mut
+        assert "outro_escopo_deve_permanecer_intacto" in erros_mut
 
         # Fixture 1B (caso independente): troca de produtor no mesmo pane w1:p31 com contrato sem esforço + preservação de decisão high + repetição + releitura com relógio crescente
         p_troca = base_dir / "renovar-troca.json"
