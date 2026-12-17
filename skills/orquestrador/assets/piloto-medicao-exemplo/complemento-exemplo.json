@@ -1,0 +1,40 @@
+{
+  "registros": [
+    {
+      "onda_id": 435,
+      "us": "orq/143",
+      "ciclo": 1,
+      "complexidade": "alta",
+      "fluxo": "direto",
+      "papeis": {
+        "executor": "claude-fable-5-2",
+        "revisor": "gpt-6.3-astra"
+      },
+      "observacao": "Linha de base histórica ilustrativa (onda 435, antes do piloto de revisão antecipada)."
+    },
+    {
+      "onda_id": 436,
+      "us": "orq/144",
+      "ciclo": 1,
+      "complexidade": "alta",
+      "fluxo": "direto",
+      "papeis": {
+        "executor": "claude-fable-5-2",
+        "revisor": "gpt-6.3-astra"
+      },
+      "observacao": "Linha de base histórica ilustrativa (onda 436, antes do piloto de revisão antecipada)."
+    },
+    {
+      "onda_id": 436,
+      "us": "orq/145",
+      "ciclo": 1,
+      "complexidade": "alta",
+      "fluxo": "direto",
+      "papeis": {
+        "executor": "claude-fable-5-2",
+        "revisor": "gpt-6.3-astra, gemini-4-neon-high"
+      },
+      "observacao": "Linha de base histórica ilustrativa (onda 436; ciclo marcado como incompleto na Central)."
+    }
+  ]
+}
