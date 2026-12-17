@@ -4,6 +4,16 @@
 
 Leia story, critérios, plano, dependências, ADRs e estado atual do remoto. Siga o pré-voo da `basis-ci-gitlab`; uma dependência implementada mas não incorporada à branch base ainda pode impedir o início. Registre o grafo e lance trabalhos independentes dentro do limite de recursos.
 
+### Classificação de complexidade e fluxo prévio
+
+Ainda no pré-voo, antes de despachar a implementação R1, classifique a US e registre **complexidade**, **justificativa** e **fluxo escolhido**, seguindo [revisão prévia](revisao-previa.md):
+
+- **`simples` → `direto`:** mantém o fluxo atual e despacha a implementação R1 diretamente.
+- **`media` → `roteiro`:** o executor entrega [proposta de desenho](../assets/proposta-desenho.md) antes de codificar; o coordenador consolida `contrato-comportamento.md` na pasta da US e libera a R1.
+- **`alta` → `antecipado`:** o executor entrega [proposta de desenho](../assets/proposta-desenho.md), o revisor independente (família distinta) entrega [parecer de desenho](../assets/parecer-desenho.md) e o coordenador consolida `contrato-comportamento.md` na pasta da US antes de codificar a R1.
+
+Reaproveite o mesmo par resolvido por `scripts/selecionar-alias.py`, as mesmas autorizações, worktree, panes, reservas e retomada, sem adulterar o contrato JSON de execução, a contagem de revisões de código (R1+) ou a aprovação por SHA. Quando `contrato-comportamento.md` existir na pasta da US, cite-o pelo nome do artefato e caminho nos pacotes de implementação e revisão da R1 como registro humano complementar. Divergência que exija decisão vira pendência pelo arquivo e impede o início da implementação afetada.
+
 ## Criar a US com dono
 
 Toda US que o coordenador cria (a partir de proposta do planejamento, de pedido da pessoa ou de achado de worker) leva o responsável padrão ([configuração](configuracao.md#cadastro-de-projetos-e-ambiente)) como dono:
