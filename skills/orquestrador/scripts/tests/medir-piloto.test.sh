@@ -568,6 +568,77 @@ EOF
 OUT_R3_INC=$(python3 "$SCRIPT" --metricas "$EXEMPLO_DIR/metricas-onda-436.json" --complemento "$TMP/r3-comp-inc.json" --us orq/145 --formato json)
 assert_eq "R3 menor: ciclo incompleto mantém tempo_decorrido_s=null e separa parcial=83491" "$(jq -r '.ciclos[0].tempos_s | "\(.tempo_decorrido_s)|\(.tempo_decorrido_parcial_complemento_s)"' <<<"$OUT_R3_INC")" "null|83491"
 
+# 6i. Redesenho R4 — cobertura_recorrencia invariante única (só recorrência #155, recorte misto, deduplicação parcial+completa, partição de contadores, regressoes_extra=0 + recorrencia_verificada=false, métricas sem achados)
+cat >"$TMP/r4-rec-155.json" <<'EOF'
+{
+  "achados": [
+    {"us": "orq/155", "onda_id": 451, "ciclo": 1, "rodada": 1, "pr_url": "https://github.com/basisti/skills/pull/105", "classe_causa": "cobertura_recorrencia", "variante": "v1", "regressao": false, "falso_aceite": false},
+    {"us": "orq/155", "onda_id": 451, "ciclo": 1, "rodada": 2, "pr_url": "https://github.com/basisti/skills/pull/105", "classe_causa": "cobertura_recorrencia", "variante": "v2", "regressao": false, "falso_aceite": false},
+    {"us": "orq/155", "onda_id": 451, "ciclo": 1, "rodada": 1, "pr_url": "https://github.com/basisti/skills/pull/105", "classe_causa": "tempo_decorrido", "variante": "v1", "regressao": false, "falso_aceite": false},
+    {"us": "orq/155", "onda_id": 451, "ciclo": 1, "rodada": 2, "pr_url": "https://github.com/basisti/skills/pull/105", "classe_causa": "tempo_decorrido", "variante": "v2", "regressao": true, "falso_aceite": false}
+  ]
+}
+EOF
+OUT_R4_155=$(python3 "$SCRIPT" --recorrencia "$TMP/r4-rec-155.json" --us orq/155 --formato json)
+assert_eq "R4 só recorrência #155: parcial com 2 classes e 1 regressão" "$(jq -r '.ciclos[0] | "\(.cobertura_recorrencia_status)|\(.classes_recorrentes)|\(.regressoes)"' <<<"$OUT_R4_155")" "parcial|2|1"
+assert_eq "R4 só recorrência #155: resumo preserva 2 classes e partição 0/1/0" "$(jq -r '.resumo | "\(.total_classes_recorrentes)|\(.ciclos_recorrencia_completa)|\(.ciclos_recorrencia_parcial)|\(.ciclos_recorrencia_ausente)|\(.ciclos_sem_cobertura_recorrencia)"' <<<"$OUT_R4_155")" "2|0|1|0|0"
+OUT_R4_155_MD=$(python3 "$SCRIPT" --recorrencia "$TMP/r4-rec-155.json" --us orq/155 --formato markdown)
+assert_eq "R4 só recorrência #155 Markdown: exibe 2 (parcial)" "$(grep -c '2 (parcial)' <<<"$OUT_R4_155_MD")" "1"
+
+# Recorte misto: métricas 435/436 (ausentes) + matriz #154 + recorrência #154 (sem métricas da #154)
+cat >"$TMP/r4-rec-154-3r.json" <<'EOF'
+{
+  "achados": [
+    {"us": "orq/154", "onda_id": 451, "ciclo": 1, "rodada": 1, "pr_url": "https://github.com/basisti/skills/pull/103", "classe_causa": "c1", "variante": "v1", "regressao": false, "falso_aceite": false},
+    {"us": "orq/154", "onda_id": 451, "ciclo": 1, "rodada": 2, "pr_url": "https://github.com/basisti/skills/pull/103", "classe_causa": "c1", "variante": "v2", "regressao": false, "falso_aceite": false},
+    {"us": "orq/154", "onda_id": 451, "ciclo": 1, "rodada": 3, "pr_url": "https://github.com/basisti/skills/pull/103", "classe_causa": "c1", "variante": "v3", "regressao": false, "falso_aceite": false}
+  ]
+}
+EOF
+OUT_R4_MISTO=$(python3 "$SCRIPT" \
+  --metricas "$EXEMPLO_DIR/metricas-onda-435.json" \
+  --metricas "$EXEMPLO_DIR/metricas-onda-436.json" \
+  --complemento "$EXEMPLO_DIR/complemento-exemplo.json" \
+  --contrato-comportamento "$TMP/matriz-154.md" \
+  --recorrencia "$TMP/r4-rec-154-3r.json" \
+  --formato json)
+assert_eq "R4 recorte misto: #154 parcial com 1 classe e partição 0/1/3" "$(jq -r '.resumo | "\(.total_classes_recorrentes)|\(.ciclos_recorrencia_completa)|\(.ciclos_recorrencia_parcial)|\(.ciclos_recorrencia_ausente)"' <<<"$OUT_R4_MISTO")" "1|0|1|3"
+
+# Combinar fonte parcial (R1) + fonte completa (R1+R2) sem somar duas vezes
+cat >"$TMP/r4-154-rec-full.json" <<'EOF'
+{
+  "achados": [
+    {"us": "orq/154", "ciclo": 1, "rodada": 1, "pr_url": "https://github.com/basisti/skills/pull/103", "classe_causa": "c1", "variante": "v1", "regressao": false, "falso_aceite": false},
+    {"us": "orq/154", "ciclo": 1, "rodada": 1, "pr_url": "https://github.com/basisti/skills/pull/103", "classe_causa": "c2", "variante": "v1", "regressao": false, "falso_aceite": false},
+    {"us": "orq/154", "ciclo": 1, "rodada": 1, "pr_url": "https://github.com/basisti/skills/pull/103", "classe_causa": "c3", "variante": "v1", "regressao": false, "falso_aceite": false},
+    {"us": "orq/154", "ciclo": 1, "rodada": 1, "pr_url": "https://github.com/basisti/skills/pull/103", "classe_causa": "c4", "variante": "v1", "regressao": false, "falso_aceite": false},
+    {"us": "orq/154", "ciclo": 1, "rodada": 2, "pr_url": "https://github.com/basisti/skills/pull/103", "classe_causa": "c1", "variante": "v2", "regressao": false, "falso_aceite": false},
+    {"us": "orq/154", "ciclo": 1, "rodada": 2, "pr_url": "https://github.com/basisti/skills/pull/103", "classe_causa": "c5", "variante": "v1", "regressao": false, "falso_aceite": false}
+  ]
+}
+EOF
+OUT_R4_COMB=$(python3 "$SCRIPT" --metricas "$TMP/r3-154-met.json" --recorrencia "$TMP/r3-154-rec-r1.json" --recorrencia "$TMP/r4-154-rec-full.json" --formato json)
+assert_eq "R4 parcial+completa sem duplicar: completa e 1 classe" "$(jq -r '.ciclos[0] | "\(.cobertura_recorrencia_status)|\(.classes_recorrentes)"' <<<"$OUT_R4_COMB")" "completa|1"
+
+# Complemento com regressoes_extra=0 e recorrencia_verificada=false não supera parcial
+cat >"$TMP/r4-extra-false.json" <<'EOF'
+{"us": "orq/154", "ciclo": 1, "regressoes_extra": 0, "recorrencia_verificada": false}
+EOF
+OUT_R4_EXTRA=$(python3 "$SCRIPT" --metricas "$TMP/r3-154-met.json" --recorrencia "$TMP/r3-154-rec-r1.json" --complemento "$TMP/r4-extra-false.json" --formato json)
+assert_eq "R4 complemento regressoes_extra=0 + recorrencia_verificada=false mantém parcial" "$(jq -r '.ciclos[0] | "\(.cobertura_recorrencia)|\(.cobertura_recorrencia_status)"' <<<"$OUT_R4_EXTRA")" "false|parcial"
+assert_eq "R4 partição inequívoca no ciclo parcial: comp=0 parc=1 aus=0 sem=0" "$(jq -r '.resumo | "\(.ciclos_recorrencia_completa)|\(.ciclos_recorrencia_parcial)|\(.ciclos_recorrencia_ausente)|\(.ciclos_sem_cobertura_recorrencia)"' <<<"$OUT_R4_EXTRA")" "0|1|0|0"
+
+# Métricas sem campo achados (achados=null) em revisão aprovada -> ausente (não comprova zero)
+cat >"$TMP/r4-sem-achados.json" <<'EOF'
+{
+  "revisoes": [
+    {"us": "orq/600", "onda_id": 451, "ciclo": 1, "rodada": 1, "resultado": "aprovada", "achados": null}
+  ]
+}
+EOF
+OUT_R4_NULL=$(python3 "$SCRIPT" --metricas "$TMP/r4-sem-achados.json" --formato json)
+assert_eq "R4 métricas com achados=null: ausente e classes=null" "$(jq -r '.ciclos[0] | "\(.cobertura_recorrencia_status)|\(.classes_recorrentes)"' <<<"$OUT_R4_NULL")" "ausente|null"
+
 # 7. Coleta somente leitura via mock de `orq`
 cat >"$TMP/orq-mock" <<EOF
 #!/bin/bash

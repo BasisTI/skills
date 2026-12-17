@@ -461,7 +461,7 @@ def carregar_complementos(
                 "tempos_s": {},
                 "defeitos_pos_aprovacao": None,
                 "pos_aprovacao_verificada": False,
-                "recorrencia_verificada": False,
+                "recorrencia_verificada": None,
                 "regressoes_extra": 0,
                 "prs_complemento": set(),
                 "observacoes": [],
@@ -534,11 +534,13 @@ def carregar_complementos(
             atual["pos_aprovacao_verificada"] = True
         if item.get("pos_aprovacao_verificada") is True:
             atual["pos_aprovacao_verificada"] = True
-        if item.get("recorrencia_verificada") is True:
-            atual["recorrencia_verificada"] = True
+        if isinstance(item.get("recorrencia_verificada"), bool):
+            atual["recorrencia_verificada"] = item["recorrencia_verificada"]
         if item.get("regressoes_extra") is not None:
-            atual["regressoes_extra"] += int(item["regressoes_extra"])
-            atual["recorrencia_verificada"] = True
+            val_reg = int(item["regressoes_extra"])
+            if val_reg < 0:
+                raise ErroEntrada(f"regressoes_extra negativo em {us} c{ciclo}")
+            atual["regressoes_extra"] += val_reg
         if isinstance(item.get("prs"), list):
             for pr in item["prs"]:
                 for c in extrair_prs_texto(str(pr)) or [canonicalizar_pr_url(str(pr))]:
@@ -570,6 +572,105 @@ def carregar_complementos(
         mesclar(ler_contrato_comportamento(arq_md))
 
     return mapa
+
+
+def classificar_cobertura_recorrencia(
+    revs: list[dict[str, Any]],
+    rodadas_totais: int,
+    devolucoes: int,
+    achados_por_rodada: dict[int, int],
+    rodadas_em_avaliacoes: set[int],
+    tem_registro_recorrencia: bool,
+    recorrencia_verificada: bool | None,
+    regressoes_extra: int,
+) -> tuple[str, bool]:
+    """Invariante única de `cobertura_recorrencia` por (US, ciclo).
+
+    Separa evidência observada (`tem_evidencia_observada`) e completude (`status`):
+    - `completa`: cobertura comprovada em todas as rodadas com achados (ou 0/0/0 confirmado, ou
+      `recorrencia_verificada=True` explícito no complemento). Único estado que comprova zero.
+    - `parcial`: há evidência observada (achados/avaliações/decisões em `us recorrencia` ou
+      `regressoes_extra > 0`), mas falta o resumo das revisões ou há rodadas sem cobertura
+      correspondente (ou `recorrencia_verificada=False` explícito). Preserva contagens comprovadas;
+      nunca regride para `ausente`.
+    - `ausente`: sem completude comprovada e sem nenhuma evidência observada -> desconhecido (`None`).
+    """
+    tem_evidencia_observada = bool(tem_registro_recorrencia or regressoes_extra > 0)
+
+    if recorrencia_verificada is True:
+        return "completa", True
+
+    if revs:
+        rodadas_exigem_rec = 0
+        rodadas_rec_completas = 0
+        rodadas_rec_parciais = 0
+        for r in revs:
+            r_num = int(r.get("rodada") or 0)
+            ach_obj = r.get("achados")
+            reg_n = achados_por_rodada.get(r_num, 0)
+            em_av = r_num in rodadas_em_avaliacoes
+            if isinstance(ach_obj, dict):
+                esperados = (
+                    int(ach_obj.get("bloqueante", 0))
+                    + int(ach_obj.get("serio", 0))
+                    + int(ach_obj.get("menor", 0))
+                )
+                if esperados == 0:
+                    continue
+                rodadas_exigem_rec += 1
+                if reg_n >= esperados or (reg_n == 0 and em_av):
+                    rodadas_rec_completas += 1
+                elif reg_n > 0:
+                    rodadas_rec_parciais += 1
+            else:
+                rodadas_exigem_rec += 1
+                if reg_n > 0 or em_av:
+                    rodadas_rec_completas += 1
+
+        if (
+            recorrencia_verificada is not False
+            and (rodadas_exigem_rec == 0 or rodadas_rec_completas == rodadas_exigem_rec)
+        ):
+            return "completa", True
+        if tem_evidencia_observada or rodadas_rec_completas > 0 or rodadas_rec_parciais > 0:
+            return "parcial", True
+        return "ausente", False
+
+    if rodadas_totais > 0:
+        if recorrencia_verificada is not False:
+            if devolucoes == 0:
+                return "completa", True
+            if tem_registro_recorrencia and len(achados_por_rodada) >= devolucoes:
+                return "completa", True
+        if tem_evidencia_observada:
+            return "parcial", True
+        return "ausente", False
+
+    # Sem métricas (ex.: exportação individual de `orq us recorrencia` ou recorte misto):
+    if tem_evidencia_observada:
+        return "parcial", True
+    return "ausente", False
+
+
+def resumir_cobertura_recorrencia(itens: list[dict[str, Any]]) -> dict[str, Any]:
+    """Agrega cobertura de recorrência com partição inequívoca: completa + parcial + ausente == total."""
+    completas = [x for x in itens if x["cobertura_recorrencia_status"] == "completa"]
+    parciais = [x for x in itens if x["cobertura_recorrencia_status"] == "parcial"]
+    ausentes = [x for x in itens if x["cobertura_recorrencia_status"] == "ausente"]
+    observados = completas + parciais
+    return {
+        "ciclos_recorrencia_completa": len(completas),
+        "ciclos_com_cobertura_recorrencia": len(completas),
+        "ciclos_recorrencia_parcial": len(parciais),
+        "ciclos_recorrencia_ausente": len(ausentes),
+        "ciclos_sem_cobertura_recorrencia": len(ausentes),
+        "total_classes_recorrentes": (
+            sum(x["classes_recorrentes"] for x in observados) if observados else None
+        ),
+        "total_regressoes": (
+            sum(x["regressoes"] for x in observados) if observados else None
+        ),
+    }
 
 
 def extrair_decorrido_diario(
@@ -983,68 +1084,21 @@ def consolidar_medicao(
             if n >= 2
         ]
 
-        # Regra comum de cobertura (completa / parcial / ausente) por US, ciclo e rodada:
-        # confronta os resumos de achados de cada rodada (inclusive menores em aprovações)
-        # com os registros por classe em `us recorrencia`.
-        rodadas_exigem_rec = 0
-        rodadas_rec_completas = 0
-        rodadas_rec_parciais = 0
-        if comp.get("recorrencia_verificada"):
-            cobertura_recorrencia_status = "completa"
-        elif revs:
-            for r in revs:
-                r_num = int(r.get("rodada") or 0)
-                ach_obj = r.get("achados")
-                reg_n = achados_por_rodada.get(r_num, 0)
-                em_av = r_num in rodadas_em_avaliacoes
-                if isinstance(ach_obj, dict):
-                    esperados = (
-                        int(ach_obj.get("bloqueante", 0))
-                        + int(ach_obj.get("serio", 0))
-                        + int(ach_obj.get("menor", 0))
-                    )
-                    if esperados == 0:
-                        continue
-                    rodadas_exigem_rec += 1
-                    if reg_n >= esperados or (reg_n == 0 and em_av):
-                        rodadas_rec_completas += 1
-                    elif reg_n > 0:
-                        rodadas_rec_parciais += 1
-                else:
-                    # Resumo de achados ausente na revisão: só dispensa evidência se aprovada não tiver exigência?
-                    # Sem achados confirmados (null), não há prova de zero achados.
-                    rodadas_exigem_rec += 1
-                    if reg_n > 0 or em_av:
-                        rodadas_rec_completas += 1
-            if rodadas_exigem_rec == 0:
-                cobertura_recorrencia_status = "completa"
-            elif rodadas_rec_completas == rodadas_exigem_rec:
-                cobertura_recorrencia_status = "completa"
-            elif (
-                rodadas_rec_completas > 0
-                or rodadas_rec_parciais > 0
-                or (us, ciclo) in ciclos_com_registro_recorrencia
-            ):
-                cobertura_recorrencia_status = "parcial"
-            else:
-                cobertura_recorrencia_status = "ausente"
-        elif rodadas_totais > 0:
-            # Fallback via us_rodadas sem detalhamento por rodada
-            if devolucoes == 0:
-                cobertura_recorrencia_status = "completa"
-            elif (us, ciclo) in ciclos_com_registro_recorrencia:
-                cobertura_recorrencia_status = (
-                    "completa"
-                    if len(achados_por_rodada) >= devolucoes
-                    else "parcial"
-                )
-            else:
-                cobertura_recorrencia_status = "ausente"
-        else:
-            cobertura_recorrencia_status = "ausente"
+        cobertura_recorrencia_status, tem_evidencia_recorrencia = (
+            classificar_cobertura_recorrencia(
+                revs=revs,
+                rodadas_totais=rodadas_totais,
+                devolucoes=devolucoes,
+                achados_por_rodada=achados_por_rodada,
+                rodadas_em_avaliacoes=rodadas_em_avaliacoes,
+                tem_registro_recorrencia=(us, ciclo) in ciclos_com_registro_recorrencia,
+                recorrencia_verificada=comp.get("recorrencia_verificada"),
+                regressoes_extra=int(comp.get("regressoes_extra") or 0),
+            )
+        )
 
         recorrencia_coberta = cobertura_recorrencia_status == "completa"
-        if cobertura_recorrencia_status in ("completa", "parcial"):
+        if tem_evidencia_recorrencia:
             classes_recorrentes_val: int | None = len(classes_recorrentes_detalhe)
             regressoes_val: int | None = regressoes_central + int(
                 comp.get("regressoes_extra") or 0
@@ -1231,13 +1285,7 @@ def consolidar_medicao(
     rodadas_codigo_lista = [
         r["rodadas_codigo"] for r in registros_ciclo if r["rodadas_codigo"] > 0
     ]
-    com_cobertura_rec = [
-        r for r in registros_ciclo if r["cobertura_recorrencia_status"] == "completa"
-    ]
-    parcial_rec = [
-        r for r in registros_ciclo if r["cobertura_recorrencia_status"] == "parcial"
-    ]
-    observados_rec = com_cobertura_rec + parcial_rec
+    rec_resumo = resumir_cobertura_recorrencia(registros_ciclo)
     com_pos_aprov = [
         r for r in registros_ciclo if r["defeitos_pos_aprovacao"] is not None
     ]
@@ -1256,17 +1304,7 @@ def consolidar_medicao(
         "total_retries_ci_ignorados": sum(
             r["retries_ci_ignorados"] for r in registros_ciclo
         ),
-        "ciclos_com_cobertura_recorrencia": len(com_cobertura_rec),
-        "ciclos_recorrencia_parcial": len(parcial_rec),
-        "ciclos_sem_cobertura_recorrencia": len(registros_ciclo) - len(com_cobertura_rec),
-        "total_classes_recorrentes": (
-            sum(r["classes_recorrentes"] for r in observados_rec)
-            if observados_rec
-            else None
-        ),
-        "total_regressoes": (
-            sum(r["regressoes"] for r in observados_rec) if observados_rec else None
-        ),
+        **rec_resumo,
         "defeitos_pos_aprovacao_observados": (
             sum(r["defeitos_pos_aprovacao"] for r in com_pos_aprov)
             if com_pos_aprov
@@ -1318,11 +1356,7 @@ def consolidar_medicao(
 
         cadastros_sem_rodadas = sum(1 for x in itens if x["rodadas_codigo"] == 0)
         incompletos = sum(1 for x in itens if not x["ciclo_completo"])
-        com_rec_g = [x for x in itens if x["cobertura_recorrencia_status"] == "completa"]
-        parcial_rec_g = [x for x in itens if x["cobertura_recorrencia_status"] == "parcial"]
-        obs_rec_g = com_rec_g + parcial_rec_g
-        ausente_rec_g = len(itens) - len(obs_rec_g)
-        sem_rec_g = len(itens) - len(com_rec_g)
+        rec_g = resumir_cobertura_recorrencia(itens)
         us_sem_pos = len(us_rodadas_totais) - len(us_defeitos_elegiveis)
 
         limites: list[str] = []
@@ -1336,13 +1370,13 @@ def consolidar_medicao(
             limites.append(f"{us_com_reabertura} US com reabertura (consolidada por US)")
         if incompletos:
             limites.append(f"{incompletos} ciclo(s) incompleto(s)")
-        if parcial_rec_g:
+        if rec_g["ciclos_recorrencia_parcial"]:
             limites.append(
-                f"{len(parcial_rec_g)}/{len(itens)} ciclo(s) com cobertura parcial de recorrência"
+                f"{rec_g['ciclos_recorrencia_parcial']}/{len(itens)} ciclo(s) com cobertura parcial de recorrência"
             )
-        if ausente_rec_g:
+        if rec_g["ciclos_recorrencia_ausente"]:
             limites.append(
-                f"{ausente_rec_g}/{len(itens)} ciclo(s) sem cobertura de recorrência"
+                f"{rec_g['ciclos_recorrencia_ausente']}/{len(itens)} ciclo(s) sem cobertura de recorrência"
             )
         if us_sem_pos:
             limites.append(
@@ -1367,17 +1401,7 @@ def consolidar_medicao(
                 "min_rodadas_codigo": min(us_rodadas_totais) if us_rodadas_totais else None,
                 "max_rodadas_codigo": max(us_rodadas_totais) if us_rodadas_totais else None,
                 "total_devolucoes": sum(x["devolucoes"] for x in itens),
-                "ciclos_com_cobertura_recorrencia": len(com_rec_g),
-                "ciclos_recorrencia_parcial": len(parcial_rec_g),
-                "ciclos_sem_cobertura_recorrencia": sem_rec_g,
-                "total_classes_recorrentes": (
-                    sum(x["classes_recorrentes"] for x in obs_rec_g)
-                    if obs_rec_g
-                    else None
-                ),
-                "total_regressoes": (
-                    sum(x["regressoes"] for x in obs_rec_g) if obs_rec_g else None
-                ),
+                **rec_g,
                 "defeitos_pos_aprovacao_total": (
                     sum(us_defeitos_elegiveis) if us_defeitos_elegiveis else None
                 ),
