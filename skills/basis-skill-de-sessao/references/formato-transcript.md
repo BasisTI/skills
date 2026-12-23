@@ -71,8 +71,11 @@ sem `toolUseResult`, coisas que a pessoa não digitou:
 | `<local-command-stdout>` | Saída do comando |
 | `<system-reminder>` | Contexto injetado pelo runtime |
 | `This session is being continued from a previous conversation` | Sumário de compactação |
+| `Another Claude session sent a message:` | Relato de subagente devolvido à sessão |
+| `Stop hook feedback:` | Mensagem de hook `Stop` que barrou o fim da resposta |
+| `[Request interrupted by user` | Aviso de interrupção |
 
-O sumário de compactação é o pior dos cinco por dois motivos: traz **centenas de linhas**, o
+O sumário de compactação é o pior deles por dois motivos: traz **centenas de linhas**, o
 que numa sessão longa faz o dossiê ficar mais sumário que sessão; e o texto dele descreve
 becos sem saída em prosa, o que dispara os regex de negativa e **inventa becos que nunca
 existiram**.
@@ -82,7 +85,8 @@ Medido numa sessão de planejamento do `ponto`: 12 "prompts" detectados só pela
 stdout e o sumário inteiro. Sobram 7 reais.
 
 O `extrair-sessao.py` filtra pelos marcadores acima nos primeiros 600 caracteres, mais slash
-command puro (`/compact`, `/clear`). Quem for ler transcript a mão precisa fazer o mesmo
+command puro (`/compact`, `/clear`). Os três últimos só valem no começo exato do texto, porque
+a pessoa pode citá-los numa pergunta. Quem for ler transcript a mão precisa fazer o mesmo
 descarte.
 
 **Consequência prática:** sessão que passou por `/compact` tem o começo da história só no
