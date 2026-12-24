@@ -89,10 +89,12 @@ O layout é um workspace Herdr por projeto alvo, com um pane do coordenador aber
 ```bash
 # primeiro worker da onda: tab nova no mesmo workspace
 herdr tab create --workspace "$HERDR_WORKSPACE_ID" --cwd <worktree> --label <onda>-workers --no-focus \
-  --env GLAB_CONFIG_DIR=<glab_config_dir do papel> --env TMPDIR=<TMPDIR da US>
+  --env GLAB_CONFIG_DIR=<glab_config_dir do papel> --env TMPDIR=<TMPDIR da US> \
+  --env AI_MEMORY_SESSION_ORIGIN=automation --env AI_MEMORY_AUTO_HANDOFF=off
 # demais workers: dividir um pane da tab de workers (right para um executor novo, down para o revisor da mesma US)
 herdr pane split --pane <pane da tab de workers> --direction right --cwd <worktree> --no-focus \
-  --env GLAB_CONFIG_DIR=<glab_config_dir do papel> --env TMPDIR=<TMPDIR da US>
+  --env GLAB_CONFIG_DIR=<glab_config_dir do papel> --env TMPDIR=<TMPDIR da US> \
+  --env AI_MEMORY_SESSION_ORIGIN=automation --env AI_MEMORY_AUTO_HANDOFF=off
 ```
 
 No pane criado junto com a tab, o rótulo (`TG-<ref>_<Papel>`) vai em `herdr pane rename`, porque o `--label` do `tab create` nomeia a tab. Se a tab de workers encher, com panes estreitos demais para ler, abra uma segunda (`<onda>-workers-2`).
@@ -101,7 +103,7 @@ Para tirar workers já abertos da tab do coordenador, use `herdr pane move <pane
 
 Origem: pedido do Cedric em 2026-10-19, na onda 48 do colaboradados: "Por que não está criando os panes em uma tab em vez de adicionar nessa tab principal?". A tab do coordenador tinha chegado a 7 panes, e o do revisor da TG-242 ficou com 20 colunas.
 
-O `GLAB_CONFIG_DIR` vem de `[identidades.<papel>]` ([configuração](configuracao.md#identidade-no-gitlab)); papel sem identidade abre sem ele. O `TMPDIR` vai sempre ([recursos](#recursos-da-us-temporários-e-docker)); o planejador sem US própria não o recebe. Antes de iniciar o agente, rode `glab api user | jq -r .username` no pane: a identidade está pronta quando responde o usuário do papel. Responder o usuário humano, ou erro de autenticação, é bloqueio de ambiente — reporte em vez de seguir com a identidade errada.
+O `GLAB_CONFIG_DIR` vem de `[identidades.<papel>]` ([configuração](configuracao.md#identidade-no-gitlab)); papel sem identidade abre sem ele. O `TMPDIR` vai sempre ([recursos](#recursos-da-us-temporários-e-docker)); o planejador sem US própria não o recebe. `AI_MEMORY_SESSION_ORIGIN=automation` e `AI_MEMORY_AUTO_HANDOFF=off` vão em todo worker (não no planejador interativo com a pessoa): efetivam `[profile] harvest_prompts = "interactive"` no ai-memory (evitando colher prompts de despacho no perfil global) e evitam acúmulo de auto-handoffs de workers, preservando o resumo da sessão. Antes de iniciar o agente, rode `glab api user | jq -r .username` no pane: a identidade está pronta quando responde o usuário do papel. Responder o usuário humano, ou erro de autenticação, é bloqueio de ambiente — reporte em vez de seguir com a identidade errada.
 
 O worktree já existe, criado pelo `wt` no passo anterior; `herdr workspace create` e `herdr worktree create/open` abririam um workspace à parte para cada worker, que é justamente o que este layout evita. Story de projeto diferente do workspace atual: pergunte ao usuário onde abrir.
 
