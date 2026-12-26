@@ -895,5 +895,91 @@ rodar "r2 (Menor 3): merge_automatico adulterado para ['main'] é recusado mesmo
   "d['status'] == 'contrato_invalido' and d['motivo'] == 'escopo_autorizacao_incompativel' and 'merge_automatico' in d['campos_divergentes']" \
   --validar-contrato "$TMP/contrato-escopo-merge.json" --config "$FIX14"
 
+# Modelos Claude no agy com sufixo de esforço (-low/-medium/-high/-xhigh)
+cat >"$TMP/agy-claude-esforco.toml" <<'TOML'
+[aliases.implementacao-agy-opus]
+harness = "agy"
+modelo = "claude-opus-5-5-medium"
+esforco = ""
+familia = "claude"
+cota_grupo = "agy-claude-gpt"
+
+[aliases.implementacao-agy-sonnet]
+harness = "agy"
+modelo = "claude-sonnet-5-5-high"
+esforco = ""
+familia = "claude"
+
+[aliases.implementacao-agy-opus-invalido]
+harness = "agy"
+modelo = "claude-opus-5-5-ultra"
+esforco = ""
+familia = "claude"
+
+[aliases.implementacao-agy-opus-com-esforco]
+harness = "agy"
+modelo = "claude-opus-5-5-medium"
+esforco = "medium"
+familia = "claude"
+
+[aliases.implementacao-fallback]
+harness = "open-code"
+modelo = "opencode-go/deepseek-v4.1-flash"
+esforco = "high"
+familia = "deepseek"
+
+[aliases.revisao-claude-opus]
+harness = "claude-code"
+modelo = "claude-opus-5-5"
+esforco = "medium"
+familia = "claude"
+
+[aliases.revisao-padrao]
+harness = "codex"
+modelo = "gpt-6.3-astra"
+esforco = "medium"
+familia = "gpt"
+
+[[selecao]]
+papel = "implementacao"
+complexidade = "*"
+risco = "recorrencia-tecnica"
+alias = "implementacao-agy-opus"
+fallback = ["implementacao-fallback"]
+
+[[selecao]]
+papel = "revisao"
+complexidade = "*"
+risco = "*"
+alias = "revisao-claude-opus"
+fallback = ["revisao-padrao"]
+TOML
+
+rodar "agy claude-opus-5-5-medium é reconhecido como família claude em recorrencia-tecnica" 0 \
+  "d['status'] == 'selecionado' and d['escolhido']['alias'] == 'implementacao-agy-opus' and d['escolhido']['modelo'] == 'claude-opus-5-5-medium' and d['escolhido']['familia'] == 'claude'" \
+  --config "$TMP/agy-claude-esforco.toml" --papel implementacao --risco recorrencia-tecnica
+
+rodar "agy claude-opus-5-5-medium com cota_grupo esgotada cai para implementacao-fallback com motivo cota_compartilhada_esgotada" 0 \
+  "d['status'] == 'selecionado' and d['escolhido']['alias'] == 'implementacao-fallback' and any(x['alias'] == 'implementacao-agy-opus' and x['motivo'] == 'cota_compartilhada_esgotada' and x['reavaliar_em'] == '2026-12-29T17:05:00-03:00' for x in d['descartes'])" \
+  --config "$TMP/agy-claude-esforco.toml" --papel implementacao --risco recorrencia-tecnica \
+  --agora "2026-12-25T18:00:00Z" \
+  --cota-esgotada "agy-claude-gpt=2026-12-29T17:05:00-03:00"
+
+rodar "executor agy claude-opus-5-5-medium descarta revisor da mesma família claude e escolhe gpt" 0 \
+  "d['status'] == 'selecionado' and d['escolhido']['alias'] == 'revisao-padrao' and d['executor_familias'] == ['claude'] and any(x['alias'] == 'revisao-claude-opus' and x['motivo'] == 'mesma_familia_executor' for x in d['descartes'])" \
+  --config "$TMP/agy-claude-esforco.toml" --papel revisao --executor-alias implementacao-agy-opus
+
+rodar "executor agy claude-sonnet-5-5-high também é aceito como família claude" 0 \
+  "d['status'] == 'selecionado' and d['escolhido']['alias'] == 'revisao-padrao' and d['executor_familias'] == ['claude']" \
+  --config "$TMP/agy-claude-esforco.toml" --papel revisao --executor-alias implementacao-agy-sonnet
+
+rodar "sufixo de esforço inválido em claude (claude-opus-5-5-ultra) continua recusado como modelo_desconhecido" 4 \
+  "any(x['alias'] == 'implementacao-agy-opus-invalido' and x['motivo'] == 'modelo_desconhecido' for x in d['descartes'])" \
+  --config "$TMP/agy-claude-esforco.toml" --papel implementacao --escolha-avulsa implementacao-agy-opus-invalido
+
+rodar "agy com claude-opus-5-5-medium e esforco preenchido continua recusado como esforco_invalido_agy" 4 \
+  "any(x['alias'] == 'implementacao-agy-opus-com-esforco' and x['motivo'] == 'esforco_invalido_agy' for x in d['descartes'])" \
+  --config "$TMP/agy-claude-esforco.toml" --papel implementacao --escolha-avulsa implementacao-agy-opus-com-esforco
+
 printf '\nTotal: %d, falhas: %d\n' "$TOTAL" "$FALHAS"
 [ "$FALHAS" -eq 0 ]

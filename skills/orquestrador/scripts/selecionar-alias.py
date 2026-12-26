@@ -121,7 +121,7 @@ PADROES_MODELO_FAMILIA: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     (
         re.compile(
-            r"^(?:(?:openrouter/)?anthropic/|opencode(?:-go)?/)?claude-(?:fable|sonnet|opus)-[0-9]+(?:[.-][0-9]+)*(?:-[0-9]{8})?$",
+            r"^(?:(?:openrouter/)?anthropic/|opencode(?:-go)?/)?claude-(?:fable|sonnet|opus)-[0-9]+(?:[.-][0-9]+)*(?:-[0-9]{8})?(?:-(?:low|medium|high|xhigh))?$",
             re.IGNORECASE,
         ),
         "claude",
