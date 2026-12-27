@@ -49,7 +49,7 @@ CONTRATO_VERSAO = "1.0"
 POLITICA_PADRAO = "separacao-familias-v1"
 POLITICAS_CONHECIDAS = frozenset({"separacao-familias-v1"})
 
-FAMILIAS_CONHECIDAS = frozenset({"gemini", "gpt", "claude", "deepseek", "glm"})
+FAMILIAS_CONHECIDAS = frozenset({"gemini", "gpt", "claude", "deepseek", "glm", "kimi-k3"})
 
 RE_SHA = re.compile(r"^[0-9a-fA-F]{7,40}$")
 
@@ -140,13 +140,21 @@ PADROES_MODELO_FAMILIA: tuple[tuple[re.Pattern[str], str], ...] = (
         ),
         "glm",
     ),
+    (
+        re.compile(
+            r"^(?:(?:openrouter/)?moonshotai/|opencode(?:-go)?/)?kimi-k3\.2-flash(?:-(?:low|medium|high|xhigh))?$",
+            re.IGNORECASE,
+        ),
+        "kimi-k3",
+    ),
 )
 
 # Tokens reservados de outras famílias para impedir falsos positivos em sufixos
 # livres (ex.: deepseek-v3-neon ou glm-5-astra).
 TOKENS_FAMILIA_CRUZADA: dict[str, tuple[str, ...]] = {
-    "deepseek": ("neon", "astra", "sol", "claude", "opus", "sonnet", "fable", "glm", "gemini", "gpt"),
-    "glm": ("neon", "astra", "sol", "claude", "opus", "sonnet", "fable", "deepseek", "gemini", "gpt"),
+    "deepseek": ("neon", "astra", "sol", "claude", "opus", "sonnet", "fable", "glm", "gemini", "gpt", "kimi"),
+    "glm": ("neon", "astra", "sol", "claude", "opus", "sonnet", "fable", "deepseek", "gemini", "gpt", "kimi"),
+    "kimi-k3": ("neon", "astra", "sol", "claude", "opus", "sonnet", "fable", "deepseek", "gemini", "gpt", "glm"),
 }
 
 

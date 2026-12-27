@@ -981,5 +981,44 @@ rodar "agy com claude-opus-5-5-medium e esforco preenchido continua recusado com
   "any(x['alias'] == 'implementacao-agy-opus-com-esforco' and x['motivo'] == 'esforco_invalido_agy' for x in d['descartes'])" \
   --config "$TMP/agy-claude-esforco.toml" --papel implementacao --escolha-avulsa implementacao-agy-opus-com-esforco
 
+# Regressão local (2026-12-27): família kimi-k3 (Kimi K3.2 Flash) e separação com DeepSeek
+cat >"$TMP/kimi.toml" <<'TOML'
+[aliases.exec-deepseek]
+harness = "open-code"
+modelo = "opencode-go/deepseek-v4.1-flash"
+esforco = "high"
+familia = "deepseek"
+
+[aliases.rev-kimi]
+harness = "open-code"
+modelo = "opencode-go/kimi-k3.2-flash"
+esforco = "low"
+familia = "kimi-k3"
+
+[[selecao]]
+papel = "implementacao"
+complexidade = "*"
+risco = "*"
+alias = "exec-deepseek"
+fallback = []
+
+[[selecao]]
+papel = "revisao"
+complexidade = "*"
+risco = "*"
+alias = "rev-kimi"
+fallback = []
+TOML
+
+rodar "revisor kimi-k3 aceito com executor deepseek" 0 \
+  "d['status'] == 'selecionado' and d['escolhido']['alias'] == 'rev-kimi' and d['escolhido']['familia'] == 'kimi-k3'" \
+  --config "$TMP/kimi.toml" --papel revisao --escolha-avulsa rev-kimi \
+  --executor-alias exec-deepseek --executor-familia deepseek --executor-modelo opencode-go/deepseek-v4.1-flash
+
+rodar "revisor kimi-k3 recusado quando executor também é kimi-k3" 4 \
+  "d['status'] == 'conflito_escolha_avulsa' and any(x['motivo'] == 'mesma_familia_executor' for x in d['descartes'])" \
+  --config "$TMP/kimi.toml" --papel revisao --escolha-avulsa rev-kimi \
+  --executor-modelo opencode-go/kimi-k3.2-flash
+
 printf '\nTotal: %d, falhas: %d\n' "$TOTAL" "$FALHAS"
 [ "$FALHAS" -eq 0 ]
