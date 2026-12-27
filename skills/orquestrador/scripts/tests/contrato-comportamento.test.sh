@@ -311,12 +311,12 @@ export PATH="$FAKEBIN:$PATH"
 
 PR_144="https://github.com/BasisTI/orq/pull/77"
 
-o1=$("$REGISTRAR" --us orq/144 --rodada 1 --pr "$PR_144" --classe esforco_omitido --severidade bloqueante --variante "status sem esforco" --modelo gemini-4-neon-medium --pendencias-dir "$PEND_DIR")
-o2=$("$REGISTRAR" --us orq/144 --rodada 2 --pr "$PR_144" --classe diario_duplicado --severidade serio --variante "repeticao duplica diario" --modelo gpt-6.3-astra --pendencias-dir "$PEND_DIR")
-o3=$("$REGISTRAR" --us orq/144 --rodada 3 --pr "$PR_144" --classe esforco_omitido --severidade bloqueante --variante "renovacao herda esforco" --modelo claude-opus-5-5 --regressao --pendencias-dir "$PEND_DIR")
-o4=$("$REGISTRAR" --us orq/144 --rodada 4 --pr "$PR_144" --classe diario_duplicado --severidade serio --variante "recusa grava diario" --modelo gemini-4-neon-medium --pendencias-dir "$PEND_DIR")
-o5=$("$REGISTRAR" --us orq/144 --rodada 5 --pr "$PR_144" --classe esforco_omitido --severidade bloqueante --variante "reinicio perde esforco" --modelo gpt-6.3-astra --pendencias-dir "$PEND_DIR")
-o6=$("$REGISTRAR" --us orq/144 --rodada 6 --pr "$PR_144" --classe esforco_omitido --severidade bloqueante --variante "repeticao na mesma escalada" --modelo claude-opus-5-5 --pendencias-dir "$PEND_DIR")
+o1=$("$REGISTRAR" --us orq/144 --rodada 1 --pr "$PR_144" --classe esforco_omitido --severidade bloqueante --variante "status sem esforco" --justificativa "esforço omitido em status" --modelo gemini-4-neon-medium --pendencias-dir "$PEND_DIR")
+o2=$("$REGISTRAR" --us orq/144 --rodada 2 --pr "$PR_144" --classe diario_duplicado --severidade serio --variante "repeticao duplica diario" --justificativa "diário duplicado em replay" --modelo gpt-6.3-astra --pendencias-dir "$PEND_DIR")
+o3=$("$REGISTRAR" --us orq/144 --rodada 3 --pr "$PR_144" --classe esforco_omitido --severidade bloqueante --variante "renovacao herda esforco" --justificativa "esforço herdado indevidamente" --modelo claude-opus-5-5 --regressao --pendencias-dir "$PEND_DIR")
+o4=$("$REGISTRAR" --us orq/144 --rodada 4 --pr "$PR_144" --classe diario_duplicado --severidade serio --variante "recusa grava diario" --justificativa "recusa grava evento indevido" --modelo gemini-4-neon-medium --pendencias-dir "$PEND_DIR")
+o5=$("$REGISTRAR" --us orq/144 --rodada 5 --pr "$PR_144" --classe esforco_omitido --severidade bloqueante --variante "reinicio perde esforco" --justificativa "reinício perde esforço" --modelo gpt-6.3-astra --pendencias-dir "$PEND_DIR")
+o6=$("$REGISTRAR" --us orq/144 --rodada 6 --pr "$PR_144" --classe esforco_omitido --severidade bloqueante --variante "repeticao na mesma escalada" --justificativa "repetição na mesma escalada" --modelo claude-opus-5-5 --pendencias-dir "$PEND_DIR")
 
 if [ "$(jq -r '.sinal' <<<"$o1")" = "corrigir_caso" ] \
   && [ "$(jq -r '.sinal' <<<"$o2")" = "corrigir_caso" ] \
@@ -338,7 +338,7 @@ fi
 ap=$("$REGISTRAR" --aprovar-pr --us orq/144 --rodada 7 --pr "$PR_144" --sha a1b2c3d4e5f6789 --modelo gpt-6.3-astra)
 if [ "$(jq -r '.sinal' <<<"$ap")" = "pr_aprovada" ]; then
   rc_same=0
-  out_same=$("$REGISTRAR" --us orq/144 --rodada 8 --pr "$PR_144" --classe esforco_omitido --severidade serio --variante "tentativa apos troca de modelo" --sha a1b2c3d4e5f6789 --modelo claude-opus-5-5) || rc_same=$?
+  out_same=$("$REGISTRAR" --us orq/144 --rodada 8 --pr "$PR_144" --classe esforco_omitido --severidade serio --variante "tentativa apos troca de modelo" --justificativa "reabertura no mesmo sha" --sha a1b2c3d4e5f6789 --modelo claude-opus-5-5) || rc_same=$?
   if [ "$rc_same" -eq 3 ] && [ "$(jq -r '.sinal' <<<"$out_same")" = "pr_ja_aprovada_mesmo_sha" ]; then
     ok "PR aprovada com SHA inalterado recusa reabertura inclusive após troca de modelo (fixture orq)"
   else
@@ -348,7 +348,7 @@ else
   fail "--aprovar-pr não retornou pr_aprovada: $ap"
 fi
 
-out_new_sha=$("$REGISTRAR" --us orq/144 --rodada 9 --pr "$PR_144" --classe nova_classe --severidade menor --variante "novo sha" --sha f0e1d2c3b4a5968 --modelo claude-opus-5-5)
+out_new_sha=$("$REGISTRAR" --us orq/144 --rodada 9 --pr "$PR_144" --classe nova_classe --severidade menor --variante "novo sha" --justificativa "nova avaliação em sha distinto" --sha f0e1d2c3b4a5968 --modelo claude-opus-5-5)
 if [ "$(jq -r '.sinal' <<<"$out_new_sha")" = "corrigir_caso" ]; then
   ok "novo SHA na mesma PR volta a aceitar avaliação normalmente (fixture orq)"
 else

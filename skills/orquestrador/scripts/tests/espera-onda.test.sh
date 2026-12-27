@@ -51,7 +51,7 @@ echo "$*" >>"$FAKE_EST/orq.args"
 [ -e "$FAKE_EST/orq.stderr" ] && echo "aviso: este orq fala a API v20 e o servidor fala a v25 — rode orq upgrade" >&2
 [ -e "$FAKE_EST/orq.falha" ] && { echo "orq: erro de teste" >&2; exit 1; }
 if [ "$1 $2" = "pend consumir-aviso" ]; then
-  # Permite configurar rc por item (--item <cod>=<ver>) em $FAKE_EST/consumir.<cod>=<ver>.rc
+  # Permite configurar rc e código de erro por item (--item <cod>=<ver>) em $FAKE_EST/consumir.<cod>=<ver>.{rc,err}
   item_arg=""
   prev=""
   for a in "$@"; do
@@ -60,12 +60,24 @@ if [ "$1 $2" = "pend consumir-aviso" ]; then
   done
   if [ -n "$item_arg" ] && [ -e "$FAKE_EST/consumir.${item_arg}.rc" ]; then
     rc=$(cat "$FAKE_EST/consumir.${item_arg}.rc")
-    [ "$rc" -ne 0 ] && echo "consumo rc=$rc para $item_arg" >&2
+    if [ "$rc" -ne 0 ]; then
+      if [ -e "$FAKE_EST/consumir.${item_arg}.err" ]; then
+        cat "$FAKE_EST/consumir.${item_arg}.err" >&2
+      else
+        printf '{\n  "error": {\n    "code": "aviso_reservado_em_curso",\n    "cause": "reservado pelo daemon"\n  }\n}\n' >&2
+      fi
+    fi
     exit "$rc"
   fi
   if [ -e "$FAKE_EST/consumir.rc" ]; then
     rc=$(cat "$FAKE_EST/consumir.rc")
-    [ "$rc" -ne 0 ] && echo "consumo falhou rc=$rc" >&2
+    if [ "$rc" -ne 0 ]; then
+      if [ -e "$FAKE_EST/consumir.err" ]; then
+        cat "$FAKE_EST/consumir.err" >&2
+      else
+        printf '{\n  "error": {\n    "code": "aviso_ja_reivindicado",\n    "cause": "já reivindicado"\n  }\n}\n' >&2
+      fi
+    fi
     exit "$rc"
   fi
   exit 0
@@ -283,10 +295,21 @@ limpa; echo working >"$EST/a.st"; echo "$LOTE_BV2" >"$EST/pend.json"
 caso "lote parcial: B atualizado para v2 dispara uma vez com B=2" 6 pendencia -- a="$R1" --onda 477 "${RAPIDO[@]}"
 args orq "pend consumir-aviso orq/181#P2 --por espera --tipo resposta --item B=2"
 
-# Disputa perdida (todos os itens rc 4): NÃO conta como indisponibilidade (sai 3 limite, nunca 6 nem 9)
+# Disputa perdida (aviso_ja_reivindicado / aviso_reservado_em_curso rc 4): NÃO conta como indisponibilidade
 limpa; echo working >"$EST/a.st"; echo "$LOTE_AB" >"$EST/pend.json"
 echo 4 >"$EST/consumir.rc"
-caso "disputa perdida no consumir-aviso (exit 4) não dispara 6 nem 9" 3 limite -- a="$R1" --onda 477 --intervalo-s 1 --limite-s 6
+caso "disputa perdida no consumir-aviso (aviso_ja_reivindicado, exit 4) não dispara 6 nem 9" 3 limite -- a="$R1" --onda 477 --intervalo-s 1 --limite-s 6
+
+# Achado #531: conflito versao_inexistente em stderr rc 4 NÃO é disputa -> após 5 voltas dispara 9 fonte-indisponivel!
+limpa; echo working >"$EST/a.st"; echo "$LOTE_BV2" >"$EST/pend.json"; : >"$EST/orq.stderr"
+echo 4 >"$EST/consumir.rc"
+printf '{\n  "error": {\n    "code": "versao_inexistente",\n    "cause": "versão futura 2 não existe"\n  }\n}\n' >"$EST/consumir.err"
+caso "achado #531: versao_inexistente em stderr rc 4 (5 voltas) -> 9 fonte-indisponivel" 9 fonte-indisponivel -- a="$R1" --onda 477 "${RAPIDO[@]}"
+if [[ "$(ultima)" == *"versao_inexistente"* ]]; then
+  echo "ok   diagnóstico de versao_inexistente propagado na linha final"
+else
+  ERRO "esperava versao_inexistente no detalhe: $(ultima)"
+fi
 
 # Erro operacional persistente no consumir-aviso (exit 1 por 5 voltas) -> sai 9 fonte-indisponivel
 limpa; echo working >"$EST/a.st"; echo "$LOTE_AB" >"$EST/pend.json"

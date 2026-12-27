@@ -2,8 +2,9 @@
 # Espera armada do coordenador (references/acompanhamento.md#worker-ativo-implica-espera-armada):
 # sai no primeiro sinal que exige o coordenador de volta.
 #
-# SOMENTE LEITURA: herdr-workers.sh estado (herdr agent get), orq pend list,
-# gh pr view / glab mr view. Feito para `run_in_background` no Claude Code (o
+# LEITURA de estado (`herdr-workers.sh estado`, `orq pend list`, `gh pr view` / `glab mr view`)
+# e, com `--onda`, CONSUMO PERSISTENTE do aviso na Central (`orq pend consumir-aviso`) para
+# disputar entrega única com o daemon. Feito para `run_in_background` no Claude Code (o
 # fim do comando acorda o turno) ou para rodar com --limite-s curto, em laço,
 # dentro do turno do Codex.
 #
@@ -28,11 +29,17 @@
 # `.<nome>.tmp` + `mv` (atômico); um relatório escrito aos poucos sairia no
 # primeiro byte.
 #
-# Pendência (--onda): dispara só para resposta POSTERIOR ao início desta
-# espera (`respondida_em` >= o instante de armar, em UTC). Resposta já lida e
-# ainda não resolvida não derruba a armada seguinte. Se o relógio do `orq`
-# diverge do desta máquina, ou a resposta caiu entre duas armadas, use
-# `--ignorar <chave>` (ex.: `infra-2025/438#P1`) para as já tratadas.
+# Pendência (--onda):
+# - Lote (`eh_lote == true`): detecta resposta nova ou parcial por item onde
+#   `resposta_versao > avisada_versao` (inclusive com pai aberto sem `respondida_em`),
+#   consumindo cada item individualmente com `orq pend consumir-aviso --item <cod>=<ver>`.
+# - Avulsa (`eh_lote != true`): exige `avisada_em` vazio e `resposta_versao > avisada_versao`
+#   (imune a relógio em respostas alteradas) ou `respondida_em >= inicio` em formato legado,
+#   consumindo com `orq pend consumir-aviso --versao <n>`.
+# - Em ambos os casos, só emite saída 6 para consumos confirmados (exit 0); disputa perdida
+#   (`aviso_ja_reivindicado` / `aviso_reservado_em_curso`) não gera erro, enquanto conflitos
+#   reais (ex.: `versao_inexistente`) ou falhas operacionais acumulam até saída 9.
+# `--ignorar <chave>` (ex.: `infra-2025/438#P1`) suprime chaves já tratadas.
 #
 # MR (--mr): com URL do GitLab no formato `.../-/merge_requests/<n>` o script
 # passa `-R <grupo/projeto>` ao `glab`, que então funciona de qualquer cwd.
@@ -172,6 +179,19 @@ fim() {  # fim <código> <sinal> <detalhe>
 
 inicio=$(date +%s)
 
+# Extrai .error.code do envelope JSON em stderr do orq (tolerando avisos de versão e multilinha).
+extrair_codigo_erro_orq() {
+  local txt="${1:-}"
+  [ -n "$txt" ] || { printf ''; return 0; }
+  jq -rn --arg s "$txt" '
+    ($s | indices("{")) as $idxs |
+    [ $idxs[] | ($s[.:] | try fromjson catch null)
+      | select(type == "object" and (.error.code? | type == "string" and length > 0))
+      | .error.code ]
+    | first // ""
+  ' 2>/dev/null || true
+}
+
 # chamar <comando> [args...]: roda sob `timeout`, nunca além do que resta do limite.
 chamar() {
   local resta=$((LIMITE_S - ($(date +%s) - inicio)))
@@ -277,7 +297,13 @@ while :; do
               rm -f "$c_err"
               if [ "$cons_rc" -eq 0 ]; then
                 itens_ganhos+=("$iv")
-              elif [ "$cons_rc" -ne 4 ]; then
+              elif [ "$cons_rc" -eq 4 ]; then
+                c_cod=$(extrair_codigo_erro_orq "$c_err_txt")
+                if [ "$c_cod" != "aviso_ja_reivindicado" ] && [ "$c_cod" != "aviso_reservado_em_curso" ]; then
+                  erro_consumo=1
+                  ultimo_erro_consumo="${c_cod:-exit 4}: ${c_err_txt:-conflito inesperado}"
+                fi
+              else
                 erro_consumo=1
                 ultimo_erro_consumo="${c_err_txt:-exit $cons_rc}"
               fi
@@ -294,7 +320,13 @@ while :; do
             rm -f "$c_err"
             if [ "$cons_rc" -eq 0 ]; then
               chaves_ganhas+=("$ch")
-            elif [ "$cons_rc" -ne 4 ]; then
+            elif [ "$cons_rc" -eq 4 ]; then
+              c_cod=$(extrair_codigo_erro_orq "$c_err_txt")
+              if [ "$c_cod" != "aviso_ja_reivindicado" ] && [ "$c_cod" != "aviso_reservado_em_curso" ]; then
+                erro_consumo=1
+                ultimo_erro_consumo="${c_cod:-exit 4}: ${c_err_txt:-conflito inesperado}"
+              fi
+            else
               erro_consumo=1
               ultimo_erro_consumo="${c_err_txt:-exit $cons_rc}"
             fi
