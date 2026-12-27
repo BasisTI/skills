@@ -7,7 +7,6 @@ AQUI=$(cd "${BASH_SOURCE[0]%/*}" && pwd)
 SKILL_DIR=$(cd "$AQUI/../.." && pwd)
 REGISTRAR="$SKILL_DIR/scripts/registrar-recorrencia.sh"
 VALIDAR="$SKILL_DIR/scripts/validar-relatorio.py"
-MODELO="$SKILL_DIR/assets/contrato-comportamento.md"
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -23,79 +22,17 @@ fail() {
   falhas=$((falhas + 1))
 }
 
-# 1. Estrutura do modelo contrato-comportamento.md, links internos (preservando rótulos com crases) e controle negativo M2
-python3 - "$SKILL_DIR" "$MODELO" <<'PY' || falhas=$((falhas + 1))
+# 1. Integridade de links internos da skill enxuta (preservando rótulos com crases) e controle negativo M2
+python3 - "$SKILL_DIR" <<'PY' || falhas=$((falhas + 1))
 import re
 import sys
 from pathlib import Path
 
 skill_dir = Path(sys.argv[1])
-modelo = Path(sys.argv[2])
-texto = modelo.read_text(encoding="utf-8")
-
-obrigatorios = [
-    "## Cabeçalho (convenção do piloto)",
-    "```yaml",
-    "onda: 451",
-    "US: orq/154",
-    "ciclo: 1",
-    "id inteiro da onda na Central",
-    "ciclo da US na Central",
-    "complexidade:",
-    "fluxo:",
-    "inicio:",
-    "fim:",
-    "executor:",
-    "revisor:",
-    "sucesso",
-    "falha",
-    "nao_alcancou_etapa_alvo",
-    "orq us status",
-    "orq reserva renovar --status",
-    "--reserva",
-    "--geracao",
-    "divergencia_modelo",
-    "contrato_divergente",
-    "divergencia=FALSE",
-    "resolvido_em=NULL",
-    "us.despacho_divergencia",
-    "reserva.renovar",
-    "despacho.go:693-722,759-792,937-955",
-    "store.go:188-217",
-    "us.go:511-539",
-    "despacho_test.go:292-301",
-    "PostgreSQL",
-    "TestCLIR17RenovarEsforcoEMesmoPane",
-    "TestAchadosR17RenovarPreservaEsforcoDaDecisao",
-    "TestAchadosR17TrocaDeProdutorMesmoPane",
-    "Evidência suficiente",
-    "Evidência insuficiente",
-    "recorrência intercalada",
-    "sem segundo contador",
-]
-faltando = [item for item in obrigatorios if item not in texto]
-if faltando:
-    print(f"FAIL modelo sem itens obrigatorios: {faltando}")
-    sys.exit(1)
-
-if "orq us renovar" in texto:
-    print("FAIL modelo contem comando inexistente 'orq us renovar'")
-    sys.exit(1)
-
-if "reabertura do SQLite" in texto:
-    print("FAIL modelo afirma reabertura de SQLite sem evidencia")
-    sys.exit(1)
-
-arquivos = [
-    skill_dir / "assets/contrato-comportamento.md",
-    skill_dir / "assets/pacote-implementacao.md",
-    skill_dir / "assets/pacote-revisao.md",
-    skill_dir / "assets/relatorio-worker.md",
-    skill_dir / "references/revisao.md",
-]
+arquivos = sorted(skill_dir.rglob("*.md"))
 
 # Remove apenas blocos cercados e código inline que envolve o link inteiro (ex.: `[repo!1](url)`),
-# preservando rótulos com crases como [`contrato-comportamento.md`](contrato-comportamento.md).
+# preservando rótulos com crases como [`pacote-worker.md`](assets/pacote-worker.md).
 fenced_re = re.compile(r"```.*?```", re.DOTALL)
 inline_link_code_re = re.compile(r"`[^`\n]*\[[^\]]+\]\([^)]+\)[^`\n]*`")
 link_re = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
@@ -122,27 +59,16 @@ if quebrados:
     print(f"FAIL links relativos quebrados: {quebrados}")
     sys.exit(1)
 
-# Controle negativo M2: alterar destino de link com crases no rótulo em pacote-revisao.md deve falhar
-pacote_rev = skill_dir / "assets/pacote-revisao.md"
-assert "[`contrato-comportamento.md`](contrato-comportamento.md)" in conteudos_reais[pacote_rev]
+# Controle negativo M2: alterar destino de link com crases no rótulo deve falhar
+skill_md = skill_dir / "SKILL.md"
 conteudos_neg = dict(conteudos_reais)
-conteudos_neg[pacote_rev] = conteudos_neg[pacote_rev].replace(
-    "[`contrato-comportamento.md`](contrato-comportamento.md)",
-    "[`contrato-comportamento.md`](ausente.md)",
-    1,
-)
+conteudos_neg[skill_md] = conteudos_neg[skill_md] + "\n[`exemplo.md`](ausente.md)\n"
 quebrados_neg = verificar_links(conteudos_neg)
-if "assets/pacote-revisao.md -> ausente.md" not in quebrados_neg:
+if "SKILL.md -> ausente.md" not in quebrados_neg:
     print(f"FAIL controle negativo M2 nao detectou link quebrado com crases no rotulo: {quebrados_neg}")
     sys.exit(1)
 
-# Uniformidade M1: US simples em contrato-comportamento.md e pacote-implementacao.md
-pacote_impl = (skill_dir / "assets/pacote-implementacao.md").read_text(encoding="utf-8")
-if "regra crítica com múltiplos caminhos" not in pacote_impl:
-    print("FAIL M1: pacote-implementacao.md nao alinha excecao de regra critica com multiplos caminhos em US simples")
-    sys.exit(1)
-
-print("ok   estrutura do modelo, M1 alinhado, links internos íntegros e controle negativo M2 detecta quebra")
+print("ok   links internos íntegros na skill enxuta e controle negativo M2 detecta quebra")
 PY
 
 # 2. Compatibilidade com validar-relatorio.py (evidência suficiente vs insuficiente, sem enfraquecer o validador)

@@ -93,8 +93,8 @@ e o revisor confirma o delta no SHA novo.
 Com a ação `rebase-conflito` do orquestrador, o coordenador manda trazer a base em toda MR atrás
 dela, com ou sem conflito, por estes caminhos. Quando trazer a base, em que ordem e com que
 efeito sobre o merge automático (que confere as
-[condições](../../orquestrador/references/configuracao.md#merge_automatico) no head novo) estão
-em [atrás da base](../../orquestrador/references/configuracao.md#atras-da-base). A MR de release (`develop` → `main`) fica fora:
+[condições](../../orquestrador/references/revisao-e-conclusao.md#merge_automatico) no head novo) estão
+em [atrás da base](../../orquestrador/references/revisao-e-conclusao.md#atras-da-base). A MR de release (`develop` → `main`) fica fora:
 ali, a decisão é da pessoa.
 
 ## Autorizar o caminho 3 no harness

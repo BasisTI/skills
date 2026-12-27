@@ -349,7 +349,7 @@ confere "papéis reais (qa-adversarial, planejador) geram com tools completo e c
 # ---------------------------------------------------------------- perfil do agy (orq #111 e orq #141)
 # Garante que agy.md usa permissões globais de ~/.gemini/antigravity-cli/settings.json,
 # omite --settings por papel, mantém --mode auto e proíbe bypass.
-PERFIL="$AQUI/../../references/harnesses/agy.md"
+PERFIL="$AQUI/../../references/harnesses.md"
 confere "perfil: exige permissões globais de ~/.gemini/antigravity-cli/settings.json" "$(grep -q '~/.gemini/antigravity-cli/settings.json' "$PERFIL"; echo $?)"
 confere "perfil: não instrui lançar com --settings <arquivo>" "$(! grep -q 'start --kind agy .*--settings' "$PERFIL"; echo $?)"
 confere "perfil: mantém --mode auto e proíbe --dangerously-skip-permissions" "$(grep -q -- '--mode auto' "$PERFIL" && grep -q -- '--dangerously-skip-permissions' "$PERFIL"; echo $?)"
