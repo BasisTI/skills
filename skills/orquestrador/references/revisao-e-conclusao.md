@@ -21,9 +21,9 @@ Registre achados por `(PR, classe)` via `scripts/registrar-recorrencia.sh` (`orq
 
 Política vem de `[autonomia]` / `[projetos.<p>.autonomia]` no TOML:
 
-- **`rebase-conflito` / `atras-da-base`:** executor traz a base; revisor confirma só o delta. Só a **próxima MR elegível** da fila por destino traz a base (sem rebase antecipado; máx. **3 voltas**). Conflito semântico vira pendência.
+- <a id="atras-da-base"></a>**`rebase-conflito` / `atras-da-base`:** executor traz a base; revisor confirma só o delta. Só a **próxima MR elegível** da fila por destino traz a base (sem rebase antecipado; máx. **3 voltas**). Conflito semântico vira pendência.
 - **`tirar-draft`:** tire Draft com revisão aprovada e CI verde no head (salvo `Mesclar depois de …`); confira `draft=false`.
-- **`merge_automatico`:** mescle automaticamente **só** se a branch constar no TOML efetivo do projeto (zero hardcode) e no head valerem: revisão aprovada (`--aprovado`; `config` segue humano), CI verde, quality gate Sonar OK (se usa Sonar), sem Draft/discussão bloqueante, sem conflito e `diverged_commits_count=0`. Mescle com `--sha <sha>` e confirme `merged`. Fora da lista, merge humano.
+- <a id="merge_automatico"></a>**`merge_automatico`:** mescle automaticamente **só** se a branch constar no TOML efetivo do projeto (zero hardcode) e no head valerem: revisão aprovada (`--aprovado`; `config` segue humano), CI verde, quality gate Sonar OK (se usa Sonar), sem Draft/discussão bloqueante, sem conflito e `diverged_commits_count=0`. Mescle com `--sha <sha>` e confirme `merged`. Fora da lista, merge humano.
 - **`hotspot-revisado`:** ação opt-in em `acoes_automaticas`; marca Security Hotspot Safe/Fixed no Sonar **com justificativa escrita** (nunca cobre issue/bug/vulnerabilidade). Sem a entrada no TOML, segue humano. Reconfira o gate.
 - **`transicoes_automaticas`:** aplique por evento comprovado conforme TOML (`Done:main` substitui checagem de produção mantendo registro de teste).
 
