@@ -13,7 +13,7 @@ prompt da pessoa**:
 
 - No Claude, registro `user` é duas coisas — prompt e resultado de ferramenta —, e o
   discriminador é a ausência de `toolUseResult`, mais uma lista de marcadores de
-  maquinaria do cliente (ver MAQUINARIA).
+  maquinaria do cliente (ver MAQUINARIA e MAQUINARIA_NO_INICIO).
 - No Codex não há ambiguidade: `event_msg` com `payload.type == "user_message"` é o
   que a pessoa digitou, e nada mais é. Os `response_item` com `role: "user"` são
   injeção do harness (AGENTS.md, `<environment_context>`) e **não** entram.
@@ -60,6 +60,14 @@ MAQUINARIA = (
     # Aviso de tarefa em segundo plano concluída, gerado pelo harness.
     "<task-notification>",
     "<task-id>",
+)
+
+# Relato de subagente, barrada de hook e interrupção, também gravados como `user`. São frase
+# comum, que a pessoa pode citar no meio do prompt: só valem no começo do texto.
+MAQUINARIA_NO_INICIO = (
+    "Another Claude session sent a message:",
+    "Stop hook feedback:",
+    "[Request interrupted by user",
 )
 
 # Ferramentas do Codex que executam comando. `update_plan`, `spawn_agent` e afins ficam
@@ -122,7 +130,7 @@ def eh_prompt_real(reg):
     if reg.get("type") != "user" or "toolUseResult" in reg:
         return False
     texto = _texto_claude(reg.get("message", {}).get("content", "")).lstrip()
-    if any(m in texto[:600] for m in MAQUINARIA):
+    if texto.startswith(MAQUINARIA_NO_INICIO) or any(m in texto[:600] for m in MAQUINARIA):
         return False
     return not (texto.startswith("/") and len(texto.split()) <= 3)
 
@@ -356,6 +364,8 @@ def transcripts(formato=None, filhas=False):
         achados += glob(os.path.join(RAIZ_CODEX, "**", "rollout-*.jsonl"), recursive=True)
     if not filhas:
         achados = [a for a in achados if f"{os.sep}subagents{os.sep}" not in a]
+    # Diretório de projeto pode ser symlink de outro; sem isto a sessão sai duas vezes.
+    achados = {os.path.realpath(a) for a in achados}
     return sorted(achados, key=lambda a: os.path.getmtime(a), reverse=True)
 
 
