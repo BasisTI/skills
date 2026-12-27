@@ -63,7 +63,12 @@ ITENS_JSON=""
 COORD=""
 
 TMP_WORK=$(mktemp -d "${TMPDIR:-/tmp}/registrar-recorrencia.XXXXXX")
-trap 'rm -rf "$TMP_WORK"' EXIT
+TMP_PEND_LINK=""
+limpar_recursos() {
+  [ -n "$TMP_PEND_LINK" ] && rm -f "$TMP_PEND_LINK"
+  rm -rf "$TMP_WORK"
+}
+trap limpar_recursos EXIT
 
 novo_tmp() {
   mktemp "$TMP_WORK/tmp.XXXXXX"
@@ -657,19 +662,23 @@ if [ "$FECHAR_LOTE" -eq 1 ]; then
   mkdir -p "$DEST_PEND_DIR"
   pend_arquivo="${DEST_PEND_DIR}/${slug}.md"
   tmp=$(mktemp "${DEST_PEND_DIR}/.${slug}.XXXXXX.tmp")
+  TMP_PEND_LINK="$tmp"
   cp "$conteudo_tmp" "$tmp"
 
   arquivo_criado_agora=0
   replay_bool=false
   if ln "$tmp" "$pend_arquivo" 2>/dev/null; then
-    rm -f "$tmp"
+    # Conserva o hardlink oculto ($tmp) vivo até o fim da decisão de limpeza, impedindo
+    # reaproveitamento de inode e garantindo prova física de identidade via `-ef`.
     arquivo_criado_agora=1
   else
     if [ -f "$pend_arquivo" ] && cmp -s "$tmp" "$pend_arquivo"; then
       rm -f "$tmp"
+      TMP_PEND_LINK=""
       replay_bool=true
     else
       rm -f "$tmp"
+      TMP_PEND_LINK=""
       jq -cn --arg sinal lote_divergente --arg pendencia_arquivo "$pend_arquivo" \
         --arg erro "já existe fechamento de lote em $pend_arquivo com conteúdo divergente; reconcilie explicitamente antes de republicar" \
         '{sinal: $sinal, pendencia_arquivo: $pendencia_arquivo, erro: $erro}'
@@ -681,10 +690,6 @@ if [ "$FECHAR_LOTE" -eq 1 ]; then
     jq -cn --arg sinal erro --arg erro "falha ao publicar lote consolidado em $pend_arquivo" '{sinal: $sinal, erro: $erro}'
     exit 1
   fi
-
-  # Registra se já existia .erro.txt antes de chamar o importador (para nunca remover diagnóstico alheio).
-  erro_txt_preexistente=0
-  [ -e "${pend_arquivo%.md}.erro.txt" ] && erro_txt_preexistente=1
 
   # Comprova positivamente a importação na Central (inclusive em replay após timeout anterior).
   imp_err=$(novo_tmp)
@@ -703,28 +708,28 @@ if [ "$FECHAR_LOTE" -eq 1 ]; then
     imp_cod=$(extrair_codigo_erro "$imp_err_txt" "$imp_out")
     case "$imp_cod" in
       pendencia_invalida|escopo_divergente|lote_divergente|vinculo_duplicado|episodio_nao_elegivel|uso|symlink_fora_da_raiz)
-        # Remove somente arquivo criado nesta chamada SE ainda tiver bytes idênticos aos gerados aqui,
-        # e só remove .erro.txt se não era preexistente (nunca remove arquivo ou diagnóstico alheio).
-        if [ "$arquivo_criado_agora" -eq 1 ]; then
-          if [ -f "$pend_arquivo" ] && cmp -s "$conteudo_tmp" "$pend_arquivo"; then
-            rm -f "$pend_arquivo"
-          fi
-          if [ "$erro_txt_preexistente" -eq 0 ]; then
-            rm -f "${pend_arquivo%.md}.erro.txt"
-          fi
+        # Remove SOMENTE o .md criado nesta chamada se o vínculo físico (`-ef`: mesmo device+inode,
+        # ancorado por $tmp vivo) E o conteúdo ainda forem idênticos. Nunca remove .erro.txt (pode
+        # ser diagnóstico preexistente ou gravado concorrentemente por outro processo).
+        if [ "$arquivo_criado_agora" -eq 1 ] && [ -n "$TMP_PEND_LINK" ] && [ -f "$pend_arquivo" ] && \
+           [ "$pend_arquivo" -ef "$TMP_PEND_LINK" ] && cmp -s "$TMP_PEND_LINK" "$pend_arquivo"; then
+          rm -f "$pend_arquivo"
         fi
+        [ -n "$TMP_PEND_LINK" ] && { rm -f "$TMP_PEND_LINK"; TMP_PEND_LINK=""; }
         jq -cn --arg sinal erro_importacao_lote --arg pendencia_arquivo "$pend_arquivo" --arg erro "$imp_junto" \
           '{sinal: $sinal, pendencia_arquivo: $pendencia_arquivo, erro: $erro}'
         exit 1
         ;;
       *)
         # Desfecho incerto (timeout, perda de rede, erro não estruturado): preserva arquivo.
+        [ -n "$TMP_PEND_LINK" ] && { rm -f "$TMP_PEND_LINK"; TMP_PEND_LINK=""; }
         jq -cn --arg sinal importacao_incerta --arg pendencia_arquivo "$pend_arquivo" --arg erro "$imp_junto" \
           '{sinal: $sinal, pendencia_arquivo: $pendencia_arquivo, erro: $erro}'
         exit 1
         ;;
     esac
   fi
+  [ -n "$TMP_PEND_LINK" ] && { rm -f "$TMP_PEND_LINK"; TMP_PEND_LINK=""; }
 
   # Valida retorno estruturado: exige JSON válido, estado registrada|ja_registrada, chave do destino
   # e ausência de divergência (.alterado ou .conteudo_divergente).
@@ -897,33 +902,77 @@ if [ "$nat_out" != "tecnica" ] && [ "$nat_out" != "decisao_humana" ]; then
   exit 1
 fi
 
-# Valida coerência entre natureza efetiva e ação retornada.
+# Valida coerência exata (natureza, estágio, ação) conforme avaliarClasseDeAchados da Central
+# (orq/internal/central/recorrencia.go:484-585), sem inferências por contagem.
+episodio_efetivo=0
 case "$acao" in
-  redesenhar_tecnico|escalar_tecnico|bloquear_impedimento)
-    if [ "$nat_out" != "tecnica" ]; then
-      jq -cn --arg sinal resposta_invalida --arg acao "$acao" --arg natureza "$nat_out" --argjson resultado "$out" \
-        '{sinal: $sinal, erro: "ação técnica incoerente com natureza retornada pela Central", acao: $acao, natureza: $natureza, resultado: $resultado}'
+  corrigir_caso)
+    if [ -n "$estagio_out" ]; then
+      jq -cn --arg sinal resposta_invalida --arg acao "$acao" --arg estagio "$estagio_out" --argjson resultado "$out" \
+        '{sinal: $sinal, erro: "corrigir_caso não admite estágio preenchido", acao: $acao, estagio: $estagio, resultado: $resultado}'
       exit 1
     fi
     ;;
-  interromper_e_decidir)
-    if [ "$nat_out" != "decisao_humana" ]; then
-      jq -cn --arg sinal resposta_invalida --arg acao "$acao" --arg natureza "$nat_out" --argjson resultado "$out" \
-        '{sinal: $sinal, erro: "interromper_e_decidir incoerente com natureza retornada pela Central", acao: $acao, natureza: $natureza, resultado: $resultado}'
+  corrigir_classe_com_matriz)
+    if [ -z "$estagio_out" ]; then
+      : # 2ª ocorrência sem episódio aberto (válida para ambas as naturezas quando compatível com a pedida)
+    elif [ "$nat_out" = "tecnica" ] && [ -n "$esc_cod_out" ] && \
+         { [ "$estagio_out" = "redesenho_registrado" ] || [ "$estagio_out" = "analise_independente" ] || [ "$estagio_out" = "troca_executor" ]; }; then
+      # Episódio técnico aberto na mesma rodada da intervenção (redesenho/análise/troca)
+      episodio_efetivo=1
+    else
+      jq -cn --arg sinal resposta_invalida --arg acao "$acao" --arg natureza "$nat_out" --arg estagio "$estagio_out" --argjson resultado "$out" \
+        '{sinal: $sinal, erro: "corrigir_classe_com_matriz incoerente com natureza/estágio/episódio retornados", acao: $acao, natureza: $natureza, estagio: $estagio, resultado: $resultado}'
       exit 1
     fi
+    ;;
+  redesenhar_tecnico)
+    if [ "$nat_out" != "tecnica" ] || [ "$estagio_out" != "redesenho_tecnico" ] || [ -z "$esc_cod_out" ]; then
+      jq -cn --arg sinal resposta_invalida --arg acao "$acao" --arg natureza "$nat_out" --arg estagio "$estagio_out" --argjson resultado "$out" \
+        '{sinal: $sinal, erro: "redesenhar_tecnico exige natureza=tecnica, estagio=redesenho_tecnico e escalada_codigo", acao: $acao, natureza: $natureza, estagio: $estagio, resultado: $resultado}'
+      exit 1
+    fi
+    episodio_efetivo=1
+    ;;
+  escalar_tecnico)
+    if [ "$nat_out" != "tecnica" ] || [ "$estagio_out" != "analise_pendente" ] || [ -z "$esc_cod_out" ]; then
+      jq -cn --arg sinal resposta_invalida --arg acao "$acao" --arg natureza "$nat_out" --arg estagio "$estagio_out" --argjson resultado "$out" \
+        '{sinal: $sinal, erro: "escalar_tecnico exige natureza=tecnica, estagio=analise_pendente e escalada_codigo", acao: $acao, natureza: $natureza, estagio: $estagio, resultado: $resultado}'
+      exit 1
+    fi
+    episodio_efetivo=1
+    ;;
+  bloquear_impedimento)
+    if [ "$nat_out" != "tecnica" ] || [ "$estagio_out" != "impedido" ] || [ -z "$esc_cod_out" ]; then
+      jq -cn --arg sinal resposta_invalida --arg acao "$acao" --arg natureza "$nat_out" --arg estagio "$estagio_out" --argjson resultado "$out" \
+        '{sinal: $sinal, erro: "bloquear_impedimento exige natureza=tecnica, estagio=impedido e escalada_codigo", acao: $acao, natureza: $natureza, estagio: $estagio, resultado: $resultado}'
+      exit 1
+    fi
+    episodio_efetivo=1
+    ;;
+  interromper_e_decidir)
+    if [ "$nat_out" != "decisao_humana" ] || [ "$estagio_out" != "aguardando_decisao" ] || [ -z "$esc_cod_out" ]; then
+      jq -cn --arg sinal resposta_invalida --arg acao "$acao" --arg natureza "$nat_out" --arg estagio "$estagio_out" --argjson resultado "$out" \
+        '{sinal: $sinal, erro: "interromper_e_decidir exige natureza=decisao_humana, estagio=aguardando_decisao e escalada_codigo", acao: $acao, natureza: $natureza, estagio: $estagio, resultado: $resultado}'
+      exit 1
+    fi
+    episodio_efetivo=1
+    ;;
+  decisao_resolvida)
+    if [ -z "$esc_cod_out" ] || { [ -n "$estagio_out" ] && [ "$estagio_out" != "resolvido" ]; }; then
+      jq -cn --arg sinal resposta_invalida --arg acao "$acao" --arg estagio "$estagio_out" --argjson resultado "$out" \
+        '{sinal: $sinal, erro: "decisao_resolvida exige escalada_codigo e estagio resolvido", acao: $acao, estagio: $estagio, resultado: $resultado}'
+      exit 1
+    fi
+    episodio_efetivo=1
     ;;
 esac
 
 # Quando a natureza efetiva difere da solicitada, preserva o episódio efetivo comprovado em ambos os
-# sentidos (humano prévio sobre entrada técnica OU técnico prévio sobre entrada humana) sem reclassificar.
+# sentidos (humano prévio sobre entrada técnica OU técnico prévio sobre entrada humana, inclusive
+# corrigir_classe_com_matriz na mesma rodada de redesenho/análise/troca) sem reclassificar.
 if [ "$nat_out" != "$NATUREZA" ]; then
-  if [ "$NATUREZA" = "tecnica" ] && [ "$nat_out" = "decisao_humana" ] && \
-     [ -n "$esc_cod_out" ] && { [ "$acao" = "interromper_e_decidir" ] || [ "$acao" = "decisao_resolvida" ]; }; then
-    episodio_previo=true
-    divergencia_natureza=true
-  elif [ "$NATUREZA" = "decisao_humana" ] && [ "$nat_out" = "tecnica" ] && \
-       [ -n "$esc_cod_out" ] && { [ "$acao" = "redesenhar_tecnico" ] || [ "$acao" = "escalar_tecnico" ] || [ "$acao" = "bloquear_impedimento" ] || [ "$acao" = "decisao_resolvida" ]; }; then
+  if [ "$episodio_efetivo" -eq 1 ]; then
     episodio_previo=true
     divergencia_natureza=true
   else

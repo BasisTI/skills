@@ -126,10 +126,11 @@ JSON
 fi
 
 if [ "$1" = "us" ] && [ "$2" = "classe-redesenho" ]; then
-  # Espelha recorrencia_tecnica.go:366-378: 7 campos obrigatórios + conjunto fechado classes == classes-esperadas
-  # + incorporação tardia preservando lote anterior.
+  # Espelha recorrencia_tecnica.go:366-564: 7 campos obrigatórios, classes == classes-esperadas,
+  # cobertura de todas as classes em redesenho_tecnico, rodada == max_rodada observada e
+  # inclusão de todas as classes já no lote anterior em --incorporar-tardia.
   classes=(); esperadas=(); tardia=0
-  causa=""; regra=""; mudanca=""; evs=""; cval=""; cinv=""; regr=""; lote_id=""
+  causa=""; regra=""; mudanca=""; evs=""; cval=""; cinv=""; regr=""; lote_id=""; rodada_req=""
   prev=""
   for a in "$@"; do
     case "$prev" in
@@ -143,6 +144,7 @@ if [ "$1" = "us" ] && [ "$2" = "classe-redesenho" ]; then
       --controles-invalidos) cinv="$a" ;;
       --regressoes) regr="$a" ;;
       --lote-id) lote_id="$a" ;;
+      --rodada) rodada_req="$a" ;;
     esac
     [ "$a" = "--incorporar-tardia" ] && tardia=1
     prev="$a"
@@ -157,11 +159,32 @@ if [ "$1" = "us" ] && [ "$2" = "classe-redesenho" ]; then
       emit_err "conjunto_triagem_divergente" "classes ($cls_norm) divergem de classes-esperadas ($esp_norm)" 4
     fi
   fi
+  # B7: todas as classes atualmente abertas em redesenho_tecnico devem estar cobertas
+  for f_est in "$TEST_STATE"/estagio_*; do
+    [ -f "$f_est" ] || continue
+    if [ "$(cat "$f_est")" = "redesenho_tecnico" ]; then
+      cl_ab="${f_est##*estagio_}"
+      if ! printf '%s\n' "${classes[@]}" | grep -qxF "$cl_ab"; then
+        emit_err "conjunto_redesenho_incompleto" "falta classe aberta em redesenho_tecnico: ${cl_ab}" 4
+      fi
+    fi
+  done
   if [ "$tardia" -eq 1 ]; then
     prev_lote=$(cat "$TEST_STATE/redesenho_lote_id" 2>/dev/null || echo "")
-    if [ -z "$prev_lote" ] || [ "$lote_id" != "$prev_lote" ]; then
+    prev_rod=$(cat "$TEST_STATE/redesenho_rodada" 2>/dev/null || echo "")
+    if [ -z "$prev_lote" ] || [ "$prev_rod" != "$rodada_req" ]; then
+      emit_err "lote_redesenho_inexistente_na_rodada" "não existe redesenho prévio na rodada ${rodada_req}" 4
+    fi
+    if [ -n "$lote_id" ] && [ "$lote_id" != "$prev_lote" ]; then
       emit_err "lote_redesenho_divergente" "incorporar-tardia exige preservar o mesmo lote anterior" 4
     fi
+    # Exige inclusão de TODAS as classes já gravadas no lote anterior!
+    while IFS= read -r cl_ex; do
+      [ -n "$cl_ex" ] || continue
+      if ! printf '%s\n' "${classes[@]}" | grep -qxF "$cl_ex"; then
+        emit_err "conjunto_redesenho_incompleto" "incorporação tardia omitiu classe já no lote: ${cl_ex}" 4
+      fi
+    done <"$TEST_STATE/redesenho_lote_classes"
     for c in "${classes[@]}"; do
       st=$(cat "$TEST_STATE/estagio_${c}" 2>/dev/null || echo "")
       if [ "$st" != "redesenho_tecnico" ] && [ "$st" != "redesenho_registrado" ]; then
@@ -175,12 +198,23 @@ if [ "$1" = "us" ] && [ "$2" = "classe-redesenho" ]; then
         emit_err "estagio_incompativel" "classe ${c} está em estágio '${st}', esperado redesenho_tecnico" 4
       fi
     done
-    echo "$lote_id" >"$TEST_STATE/redesenho_lote_id"
   fi
+  # Valida rodada == max_rodada observada para cada classe
+  for c in "${classes[@]}"; do
+    mr=$(cat "$TEST_STATE/max_rodada_${c}" 2>/dev/null || echo 0)
+    if [ "$mr" -eq 0 ] || [ "$rodada_req" != "$mr" ]; then
+      emit_err "rodada_divergente" "classe ${c} declarou rodada ${rodada_req}, mas observada é ${mr}" 4
+    fi
+  done
+  if [ "$tardia" -eq 0 ]; then
+    echo "$lote_id" >"$TEST_STATE/redesenho_lote_id"
+    echo "$rodada_req" >"$TEST_STATE/redesenho_rodada"
+  fi
+  printf '%s\n' "${classes[@]}" | sort -u >"$TEST_STATE/redesenho_lote_classes"
   for c in "${classes[@]}"; do
     echo "redesenho_registrado" >"$TEST_STATE/estagio_${c}"
   done
-  printf '{"lote_id":"%s","estagio":"redesenho_registrado","classes":"%s"}\n' "$lote_id" "$cls_norm"
+  printf '{"lote_id":"%s","estagio":"redesenho_registrado","classes":"%s"}\n' "${prev_lote:-$lote_id}" "$cls_norm"
   exit 0
 fi
 
@@ -224,8 +258,20 @@ fi
 if [ "$1" = "pend" ] && [ "$2" = "importar" ]; then
   echo "$*" >>"$TEST_STATE/importar.args"
   arq="$3"
+  if [ -f "$TEST_STATE/falha_importar_copia_identica" ]; then
+    # Achado #542: outro processo substitui atomicamente por cópia de BYTES IDÊNTICOS (novo inode)!
+    tmp_sub=$(mktemp "${arq}.ident.XXXXXX")
+    cp "$arq" "$tmp_sub"
+    mv "$tmp_sub" "$arq"
+    emit_err "escopo_divergente" "escopo divergente após substituição de bytes idênticos" 4
+  fi
+  if [ -f "$TEST_STATE/falha_importar_cria_erro_txt" ]; then
+    # Achado #542: outro processo cria .erro.txt concorrentemente durante a chamada!
+    echo "diagnostico concorrente de outro processo" >"${arq%.md}.erro.txt"
+    printf '{"arquivo":"%s","estado":"erro","erro":"invalida"}\n' "$arq"
+    emit_err "pendencia_invalida" "falha simulada com erro.txt concorrente" 2
+  fi
   if [ -f "$TEST_STATE/falha_importar_substitui_md" ]; then
-    # Simula corrida: outro processo substitui atomicamente o .md antes da recusa escopo_divergente!
     tmp_sub=$(mktemp "${arq}.sub.XXXXXX")
     echo "arquivo substituido por outro processo" >"$tmp_sub"
     mv "$tmp_sub" "$arq"
@@ -329,6 +375,10 @@ if [ "$1" = "us" ] && [ "$2" = "achado" ]; then
     n=$(cat "$TEST_STATE/count_${classe}" 2>/dev/null || echo 0)
     n=$((n + 1))
     echo "$n" >"$TEST_STATE/count_${classe}"
+    prev_mr=$(cat "$TEST_STATE/max_rodada_${classe}" 2>/dev/null || echo 0)
+    if [ "$rodada" -gt "$prev_mr" ]; then
+      echo "$rodada" >"$TEST_STATE/max_rodada_${classe}"
+    fi
   fi
 
   acao="corrigir_caso"
@@ -398,24 +448,42 @@ else
   fail "achados #528/#536: sem=$rc_sem_just j501=$rc_j501 e501=$rc_e501 lenA=${#ev_a} rc_b=$rc_comp_b"
 fi
 
-# 2. Achados #529 / #537 (triagem_estagio): conjunto fechado classes == classes-esperadas,
-#    7 campos obrigatórios, incorporação tardia preservando lote, e classe-escalar com campos obrigatórios
+# 2. Achados #529 / #537 / #541 (triagem_estagio): cenários isolados — controle R4 sem redesenho em
+#    classe própria; redesenho R3 com ordem real, rodada_divergente, conjunto_redesenho_incompleto
+#    (omitindo aberta ou omitindo classe do lote anterior em --incorporar-tardia) e união completa.
 touch "$STATE/aviso_stderr"
+# 2a. Controle isolado: R4 sem redesenho em classe própria c_sem_red continua exigindo redesenhar_tecnico
+"$SCRIPT" --us orq/181 --rodada 1 --pr https://github.com/BasisTI/orq/pull/112 --classe c_sem_red --severidade bloqueante --variante "s1" --justificativa "d1" >/dev/null
+"$SCRIPT" --us orq/181 --rodada 2 --pr https://github.com/BasisTI/orq/pull/112 --classe c_sem_red --severidade bloqueante --variante "s2" --justificativa "d2" >/dev/null
+"$SCRIPT" --us orq/181 --rodada 3 --pr https://github.com/BasisTI/orq/pull/112 --classe c_sem_red --severidade bloqueante --variante "s3" --justificativa "d3" >/dev/null
+o4_sem_red=$("$SCRIPT" --us orq/181 --rodada 4 --pr https://github.com/BasisTI/orq/pull/112 --classe c_sem_red --severidade bloqueante --variante "s4" --justificativa "sem redesenho")
+rm -f "$STATE/estagio_c_sem_red"
+
+# 2b. Sequência limpa de c_tec em R1->R2->R3 (max_rodada=3)
 o1=$("$SCRIPT" --us orq/181 --rodada 1 --pr https://github.com/BasisTI/orq/pull/110 --classe c_tec --severidade bloqueante --variante "v1" --justificativa "defeito 1")
 o2=$("$SCRIPT" --us orq/181 --rodada 2 --pr https://github.com/BasisTI/orq/pull/110 --classe c_tec --severidade bloqueante --variante "v2" --justificativa "defeito 2")
 o3=$("$SCRIPT" --us orq/181 --rodada 3 --pr https://github.com/BasisTI/orq/pull/110 --classe c_tec --severidade bloqueante --variante "v3" --justificativa "defeito 3")
-o4_sem_red=$("$SCRIPT" --us orq/181 --rodada 4 --pr https://github.com/BasisTI/orq/pull/110 --classe c_tec --severidade bloqueante --variante "v4a" --justificativa "sem redesenho")
 RED_CAMPOS=(--causa "c" --regra "r" --mudanca "m" --evidencias "e" --controles-validos "cv" --controles-invalidos "ci" --regressoes "rg" --executor-modelo gemini-4-neon-medium --executor-familia gemini --revisor-modelo gpt-6.3-astra --revisor-familia gpt)
-# Conjunto divergente (classes != classes-esperadas) falha com rc 4 (conjunto_triagem_divergente)
+# Negativa 1: conjunto divergente (classes != classes-esperadas) -> rc 4
 rc_conj_div=0
 orq us classe-redesenho orq/181 --rodada 3 --pr https://github.com/basisti/orq/pull/110 --lote-id lote-r3 --classe c_tec --classes-esperadas c_tec --classes-esperadas c_tardia "${RED_CAMPOS[@]}" >/dev/null 2>&1 || rc_conj_div=$?
-# Misturar classe em outro estágio falha com rc 4 (estagio_incompativel)
+# Negativa 2: rodada divergente (--rodada 2 quando max_rodada=3) -> rc 4
+rc_rod_div=0
+orq us classe-redesenho orq/181 --rodada 2 --pr https://github.com/basisti/orq/pull/110 --lote-id lote-r3 --classe c_tec --classes-esperadas c_tec "${RED_CAMPOS[@]}" >/dev/null 2>&1 || rc_rod_div=$?
+# Negativa 3: misturar classe em outro estágio (analise_pendente) -> rc 4
 echo "analise_pendente" >"$STATE/estagio_c_outro"
+echo 3 >"$STATE/max_rodada_c_outro"
 rc_est_inc=0
 orq us classe-redesenho orq/181 --rodada 3 --pr https://github.com/basisti/orq/pull/110 --lote-id lote-r3 --classe c_tec --classe c_outro --classes-esperadas c_tec --classes-esperadas c_outro "${RED_CAMPOS[@]}" >/dev/null 2>&1 || rc_est_inc=$?
-# 1ª chamada com conjunto fechado (c_tec) -> ok; 2ª com união completa (c_tec + c_tardia) + mesmo lote-id -> ok
-echo "redesenho_tecnico" >"$STATE/estagio_c_tardia"
+# Positiva 1: fecha redesenho R3 com a única classe aberta (c_tec)
 orq us classe-redesenho orq/181 --rodada 3 --pr https://github.com/basisti/orq/pull/110 --lote-id lote-r3 --classe c_tec --classes-esperadas c_tec "${RED_CAMPOS[@]}" >/dev/null
+# Só DEPOIS da 1ª gravação chega c_tardia em redesenho_tecnico (max_rodada=3)
+echo "redesenho_tecnico" >"$STATE/estagio_c_tardia"
+echo 3 >"$STATE/max_rodada_c_tardia"
+# Negativa 4 (#541): --incorporar-tardia omitindo c_tec (mesmo com classes == classes-esperadas == [c_tardia]) -> conjunto_redesenho_incompleto rc 4!
+rc_tard_omitiu=0
+orq us classe-redesenho orq/181 --rodada 3 --pr https://github.com/basisti/orq/pull/110 --lote-id lote-r3 --classe c_tardia --classes-esperadas c_tardia --incorporar-tardia "${RED_CAMPOS[@]}" >/dev/null 2>&1 || rc_tard_omitiu=$?
+# Positiva 2: --incorporar-tardia com união completa (c_tec + c_tardia) e mesmo lote-id -> sucesso!
 orq us classe-redesenho orq/181 --rodada 3 --pr https://github.com/basisti/orq/pull/110 --lote-id lote-r3 --classe c_tec --classe c_tardia --classes-esperadas c_tec --classes-esperadas c_tardia --incorporar-tardia "${RED_CAMPOS[@]}" >/dev/null
 o4_com_red=$("$SCRIPT" --us orq/181 --rodada 5 --pr https://github.com/BasisTI/orq/pull/110 --classe c_tec --severidade bloqueante --variante "v4b" --justificativa "apos redesenho")
 # classe-escalar sem --responsavel/--proxima-acao/--resultado-analise falha (rc 2); com eles testa veto e família
@@ -435,14 +503,14 @@ if [ "$(jq -r '.sinal' <<<"$o1")" = "corrigir_caso" ] && \
    [ "$(jq -r '.sinal' <<<"$o2")" = "corrigir_classe_com_matriz" ] && \
    [ "$(jq -r '.sinal' <<<"$o3")" = "redesenhar_tecnico" ] && \
    [ "$(jq -r '.sinal' <<<"$o4_sem_red")" = "redesenhar_tecnico" ] && \
-   [ "$rc_conj_div" -eq 4 ] && [ "$rc_est_inc" -eq 4 ] && \
+   [ "$rc_conj_div" -eq 4 ] && [ "$rc_rod_div" -eq 4 ] && [ "$rc_est_inc" -eq 4 ] && [ "$rc_tard_omitiu" -eq 4 ] && \
    [ "$(jq -r '.sinal' <<<"$o4_com_red")" = "escalar_tecnico" ] && \
    [ "$rc_esc_uso" -eq 2 ] && [ "$rc_veto" -eq 4 ] && [ "$rc_fam" -eq 4 ] && \
    [ "$(jq -r '.sinal' <<<"$o5_imp")" = "bloquear_impedimento" ] && \
    [ "$(ls -A "$PEND_DIR" | wc -l)" -eq 0 ]; then
-  ok "achados #529/#537: triagem por estágio, conjunto fechado em classe-redesenho e campos obrigatórios/veto/família em classe-escalar"
+  ok "achados #529/#537/#541: R4 isolado, ordem real, rodada_divergente, conjunto_redesenho_incompleto na tardia e classe-escalar"
 else
-  fail "achados #529/#537: conj=$rc_conj_div est=$rc_est_inc esc_uso=$rc_esc_uso veto=$rc_veto fam=$rc_fam o5=$o5_imp"
+  fail "achados #529/#537/#541: conj=$rc_conj_div rod=$rc_rod_div est=$rc_est_inc tard_om=$rc_tard_omitiu esc_uso=$rc_esc_uso veto=$rc_veto fam=$rc_fam o5=$o5_imp"
 fi
 
 # 3. Achado #525 (canal_erro_cli): stderr multilinha + aviso antes de JSON
@@ -481,12 +549,26 @@ rc_4e=0; o_4e=$("$SCRIPT" --us orq/181 --rodada 3 --pr https://github.com/BasisT
 # 4f. técnica pedida + episódio humano aberto prevalecendo -> saída 0 preservando decisao_humana
 echo '{"avaliacao":{"natureza":"decisao_humana","estagio":"aguardando_decisao","acao":"interromper_e_decidir","decisao_unica":{"escalada_codigo":"esc-orq-180-c1-legada-e1"}}}' >"$STATE/achado_custom_resp"
 o_4f=$("$SCRIPT" --us orq/181 --rodada 3 --pr https://github.com/BasisTI/orq/pull/110 --classe c_m --severidade serio --variante "v1" --justificativa "t")
-# 4g. humana imediata pedida + episódio técnico aberto (redesenho_tecnico) prevalecendo -> saída 0 preservando redesenhar_tecnico!
-echo '{"avaliacao":{"natureza":"tecnica","estagio":"redesenho_tecnico","acao":"redesenhar_tecnico","decisao_unica":{"escalada_codigo":"esc-orq-181-c1-c_m-e1"}}}' >"$STATE/achado_custom_resp"
-o_4g=$("$SCRIPT" --us orq/181 --rodada 4 --pr https://github.com/BasisTI/orq/pull/110 --classe c_m --severidade serio --variante "v4" --natureza decisao_humana --decisao-humana --justificativa "tentativa humana")
+# 4g. humana imediata pedida + episódio técnico aberto (redesenho_tecnico) prevalecendo -> saída 0 preservando redesenhar_tecnico
+echo '{"criado":false,"avaliacao":{"natureza":"tecnica","estagio":"redesenho_tecnico","acao":"redesenhar_tecnico","exige_redesenho":true,"decisao_unica":{"escalada_codigo":"esc-orq-181-c1-b3edc8-escopo_a-e1"}}}' >"$STATE/achado_custom_resp"
+o_4g=$("$SCRIPT" --us orq/181 --rodada 4 --pr https://github.com/BasisTI/orq/pull/110 --classe escopo_a --severidade serio --variante "v4" --natureza decisao_humana --decisao-humana --justificativa "tentativa humana")
 # 4h. humana pedida + corrigir_caso técnica SEM episódio aberto -> saída 1 resposta_invalida
 echo '{"avaliacao":{"natureza":"tecnica","acao":"corrigir_caso"}}' >"$STATE/achado_custom_resp"
 rc_4h=0; o_4h=$("$SCRIPT" --us orq/181 --rodada 1 --pr https://github.com/BasisTI/orq/pull/110 --classe c_m --severidade serio --variante "v1" --natureza decisao_humana --justificativa "humana") || rc_4h=$?
+# 4i/4j/4k (#540): 3 replays na mesma rodada com episódio técnico aberto (redesenho_registrado, analise_independente, troca_executor)
+#                  devolvendo corrigir_classe_com_matriz + exige_matriz=true sob pedido humano imediato -> saída 0 preservando matriz!
+echo '{"criado":false,"avaliacao":{"natureza":"tecnica","estagio":"redesenho_registrado","acao":"corrigir_classe_com_matriz","exige_matriz":true,"decisao_unica":{"escalada_codigo":"esc-orq-181-c1-b3edc8-escopo_a-e1"}}}' >"$STATE/achado_custom_resp"
+o_4i=$("$SCRIPT" --us orq/181 --rodada 3 --pr https://github.com/BasisTI/orq/pull/110 --classe escopo_a --severidade serio --variante "v1" --natureza decisao_humana --decisao-humana --justificativa "escolha de escopo")
+echo '{"criado":false,"avaliacao":{"natureza":"tecnica","estagio":"analise_independente","acao":"corrigir_classe_com_matriz","exige_matriz":true,"decisao_unica":{"escalada_codigo":"esc-orq-181-c1-b3edc8-escopo_a-e1"}}}' >"$STATE/achado_custom_resp"
+o_4j=$("$SCRIPT" --us orq/181 --rodada 3 --pr https://github.com/BasisTI/orq/pull/110 --classe escopo_a --severidade serio --variante "v1" --natureza decisao_humana --decisao-humana --justificativa "escolha de escopo")
+echo '{"criado":false,"avaliacao":{"natureza":"tecnica","estagio":"troca_executor","acao":"corrigir_classe_com_matriz","exige_matriz":true,"decisao_unica":{"escalada_codigo":"esc-orq-181-c1-b3edc8-escopo_a-e1"}}}' >"$STATE/achado_custom_resp"
+o_4k=$("$SCRIPT" --us orq/181 --rodada 3 --pr https://github.com/BasisTI/orq/pull/110 --classe escopo_a --severidade serio --variante "v1" --natureza decisao_humana --decisao-humana --justificativa "escolha de escopo")
+# 4l (#540 controle negativo): corrigir_classe_com_matriz sem estagio sob divergência de natureza -> saída 1 resposta_invalida
+echo '{"avaliacao":{"natureza":"tecnica","acao":"corrigir_classe_com_matriz","exige_matriz":true}}' >"$STATE/achado_custom_resp"
+rc_4l=0; o_4l=$("$SCRIPT" --us orq/181 --rodada 2 --pr https://github.com/BasisTI/orq/pull/110 --classe escopo_a --severidade serio --variante "v2" --natureza decisao_humana --justificativa "escolha de escopo") || rc_4l=$?
+# 4m (#540 controle negativo): corrigir_classe_com_matriz com estagio incompatível (redesenho_tecnico) -> saída 1 resposta_invalida
+echo '{"avaliacao":{"natureza":"tecnica","estagio":"redesenho_tecnico","acao":"corrigir_classe_com_matriz","decisao_unica":{"escalada_codigo":"esc-1"}}}' >"$STATE/achado_custom_resp"
+rc_4m=0; o_4m=$("$SCRIPT" --us orq/181 --rodada 3 --pr https://github.com/BasisTI/orq/pull/110 --classe escopo_a --severidade serio --variante "v3" --justificativa "t") || rc_4m=$?
 rm -f "$STATE/achado_custom_resp"
 
 if [ "$rc_4a" -eq 1 ] && [ "$(jq -r '.sinal' <<<"$o_4a")" = "resposta_invalida" ] && \
@@ -495,11 +577,16 @@ if [ "$rc_4a" -eq 1 ] && [ "$(jq -r '.sinal' <<<"$o_4a")" = "resposta_invalida" 
    [ "$rc_4d" -eq 1 ] && [ "$(jq -r '.sinal' <<<"$o_4d")" = "resposta_invalida" ] && \
    [ "$rc_4e" -eq 4 ] && [ "$(jq -r '.sinal' <<<"$o_4e")" = "orq_desatualizado" ] && \
    [ "$(jq -r '.sinal' <<<"$o_4f")" = "interromper_e_decidir" ] && [ "$(jq -r '.episodio_previo_preservado' <<<"$o_4f")" = "true" ] && [ "$(jq -r '.divergencia_natureza' <<<"$o_4f")" = "true" ] && \
-   [ "$(jq -r '.sinal' <<<"$o_4g")" = "redesenhar_tecnico" ] && [ "$(jq -r '.natureza' <<<"$o_4g")" = "tecnica" ] && [ "$(jq -r '.episodio_previo_preservado' <<<"$o_4g")" = "true" ] && [ "$(jq -r '.divergencia_natureza' <<<"$o_4g")" = "true" ] && \
-   [ "$rc_4h" -eq 1 ] && [ "$(jq -r '.sinal' <<<"$o_4h")" = "resposta_invalida" ]; then
-  ok "achados #530/#535: matriz natureza/ação/estágio valida domínio, rejeita incoerências e preserva episódio efetivo nos dois sentidos"
+   [ "$(jq -r '.sinal' <<<"$o_4g")" = "redesenhar_tecnico" ] && [ "$(jq -r '.natureza' <<<"$o_4g")" = "tecnica" ] && [ "$(jq -r '.episodio_previo_preservado' <<<"$o_4g")" = "true" ] && \
+   [ "$rc_4h" -eq 1 ] && [ "$(jq -r '.sinal' <<<"$o_4h")" = "resposta_invalida" ] && \
+   [ "$(jq -r '.sinal' <<<"$o_4i")" = "corrigir_classe_com_matriz" ] && [ "$(jq -r '.estagio' <<<"$o_4i")" = "redesenho_registrado" ] && [ "$(jq -r '.episodio_previo_preservado' <<<"$o_4i")" = "true" ] && [ "$(jq -r '.divergencia_natureza' <<<"$o_4i")" = "true" ] && \
+   [ "$(jq -r '.sinal' <<<"$o_4j")" = "corrigir_classe_com_matriz" ] && [ "$(jq -r '.estagio' <<<"$o_4j")" = "analise_independente" ] && [ "$(jq -r '.episodio_previo_preservado' <<<"$o_4j")" = "true" ] && \
+   [ "$(jq -r '.sinal' <<<"$o_4k")" = "corrigir_classe_com_matriz" ] && [ "$(jq -r '.estagio' <<<"$o_4k")" = "troca_executor" ] && [ "$(jq -r '.episodio_previo_preservado' <<<"$o_4k")" = "true" ] && \
+   [ "$rc_4l" -eq 1 ] && [ "$(jq -r '.sinal' <<<"$o_4l")" = "resposta_invalida" ] && \
+   [ "$rc_4m" -eq 1 ] && [ "$(jq -r '.sinal' <<<"$o_4m")" = "resposta_invalida" ]; then
+  ok "achados #530/#535/#540: matriz completa (natureza, estágio, ação) preserva os 3 replays de matriz e rejeita incoerências"
 else
-  fail "achados #530/#535: 4a=$rc_4a 4b=$rc_4b 4c=$rc_4c 4d=$rc_4d 4e=$rc_4e 4f=$o_4f 4g=$o_4g 4h=$rc_4h"
+  fail "achados #530/#535/#540: 4i=$o_4i 4j=$o_4j 4k=$o_4k 4l=$rc_4l 4m=$rc_4m"
 fi
 
 # 5. Achado #532 (identidade_pr): rejeita segmento interno vazio (//) antes de registrar ou aprovar
@@ -637,10 +724,10 @@ else
   fail "lotes: l1=$lote1 l2=$lote2 livre=$lote_livre skills=$lote_skills div=$rc_div/$lote_div"
 fi
 
-# 9. Achado #539 (limpeza_lote) + #525 (importar): preserva .erro.txt preexistente e preserva .md substituído por outro processo!
+# 9. Achados #539 / #542 (limpeza_lote) + #525 (importar): preserva .erro.txt preexistente,
+#    preserva .erro.txt criado concorrentemente e preserva .md substituído (inclusive com bytes idênticos / novo inode)!
 PEND_R5="$TRABALHO/orq/TG-181/revisao/r5/pendencias"
 mkdir -p "$PEND_R5"
-# Calcula slug exato de rodada 5 para pré-criar .erro.txt alheio
 h5=$(printf 'https://github.com/basisti/orq/pull/110|1|5' | sha256sum | cut -c1-6)
 err_pre="${PEND_R5}/lote-orq-pr110-c1-r5-${h5}.erro.txt"
 echo "diagnostico preexistente alheio" >"$err_pre"
@@ -650,7 +737,7 @@ out_imp=$("$SCRIPT" --fechar-lote-decisao --us orq/181 --ciclo 1 --rodada 5 --pr
 rm -f "$STATE/falha_importar_real"
 md_r5="${PEND_R5}/lote-orq-pr110-c1-r5-${h5}.md"
 
-# Corrida: outro processo substitui o .md antes da recusa escopo_divergente -> .md substituído DEVE sobreviver!
+# 9b. Outro processo substitui por conteúdo diferente -> preservado
 h5b=$(printf 'https://github.com/basisti/orq/pull/110|1|6' | sha256sum | cut -c1-6)
 md_r6="${PEND_R5}/lote-orq-pr110-c1-r6-${h5b}.md"
 touch "$STATE/falha_importar_substitui_md"
@@ -658,13 +745,35 @@ rc_sub=0
 out_sub=$("$SCRIPT" --fechar-lote-decisao --us orq/181 --ciclo 1 --rodada 6 --pr https://github.com/BasisTI/orq/pull/110 --itens-json "$ITENS_LIVRE" --pendencias-dir "$PEND_R5") || rc_sub=$?
 rm -f "$STATE/falha_importar_substitui_md"
 
+# 9c (#542): Outro processo substitui por cópia de BYTES IDÊNTICOS (novo inode!) -> preservado via -ef!
+h5c=$(printf 'https://github.com/basisti/orq/pull/110|1|12' | sha256sum | cut -c1-6)
+md_r12="${PEND_R5}/lote-orq-pr110-c1-r12-${h5c}.md"
+touch "$STATE/falha_importar_copia_identica"
+rc_ident=0
+out_ident=$("$SCRIPT" --fechar-lote-decisao --us orq/181 --ciclo 1 --rodada 12 --pr https://github.com/BasisTI/orq/pull/110 --itens-json "$ITENS_LIVRE" --pendencias-dir "$PEND_R5") || rc_ident=$?
+rm -f "$STATE/falha_importar_copia_identica"
+
+# 9d (#542): Outro processo cria .erro.txt concorrentemente durante a chamada -> .md próprio removido, .erro.txt preservado!
+h5d=$(printf 'https://github.com/basisti/orq/pull/110|1|13' | sha256sum | cut -c1-6)
+md_r13="${PEND_R5}/lote-orq-pr110-c1-r13-${h5d}.md"
+err_r13="${PEND_R5}/lote-orq-pr110-c1-r13-${h5d}.erro.txt"
+touch "$STATE/falha_importar_cria_erro_txt"
+rc_cerr=0
+out_cerr=$("$SCRIPT" --fechar-lote-decisao --us orq/181 --ciclo 1 --rodada 13 --pr https://github.com/BasisTI/orq/pull/110 --itens-json "$ITENS_LIVRE" --pendencias-dir "$PEND_R5") || rc_cerr=$?
+rm -f "$STATE/falha_importar_cria_erro_txt"
+
+# Confirma também que nenhum hardlink .tmp oculto vazou no diretório!
+vazou_tmp=$(find "$PEND_R5" -maxdepth 1 -name '.*.tmp' | wc -l)
+
 if [ "$rc_imp" -eq 1 ] && [ "$(jq -r '.sinal' <<<"$out_imp")" = "erro_importacao_lote" ] && \
    [ ! -e "$md_r5" ] && [ -f "$err_pre" ] && grep -q "diagnostico preexistente alheio" "$err_pre" && \
-   [ "$rc_sub" -eq 1 ] && [ "$(jq -r '.sinal' <<<"$out_sub")" = "erro_importacao_lote" ] && \
-   [ -f "$md_r6" ] && grep -q "arquivo substituido por outro processo" "$md_r6"; then
-  ok "achado #539: recusa limpa apenas .md próprio inalterado, preservando .erro.txt preexistente e .md substituído"
+   [ "$rc_sub" -eq 1 ] && [ -f "$md_r6" ] && grep -q "arquivo substituido por outro processo" "$md_r6" && \
+   [ "$rc_ident" -eq 1 ] && [ "$(jq -r '.sinal' <<<"$out_ident")" = "erro_importacao_lote" ] && [ -f "$md_r12" ] && \
+   [ "$rc_cerr" -eq 1 ] && [ "$(jq -r '.sinal' <<<"$out_cerr")" = "erro_importacao_lote" ] && [ ! -e "$md_r13" ] && [ -f "$err_r13" ] && grep -q "diagnostico concorrente" "$err_r13" && \
+   [ "$vazou_tmp" -eq 0 ]; then
+  ok "achados #539/#542: limpeza por vínculo físico (-ef) preserva substituição de bytes idênticos e diagnósticos concorrentes/preexistentes sem vazar .tmp"
 else
-  fail "achado #539: imp=$rc_imp err_pre=$(test -f "$err_pre" && echo sim || echo nao) sub=$rc_sub md_r6=$(test -f "$md_r6" && echo sim || echo nao)"
+  fail "achados #539/#542: imp=$rc_imp sub=$rc_sub ident=$rc_ident/$(test -f "$md_r12" && echo sim || echo nao) cerr=$rc_cerr/$(test -f "$err_r13" && echo sim || echo nao) tmp=$vazou_tmp"
 fi
 
 # 10. Timeout preserva arquivo e replay idêntico posterior reimporta e confirma vínculo; JSON vazio/chave errada/divergência/sonda
