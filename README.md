@@ -22,16 +22,25 @@ Agent skills com os padrões de engenharia da [Basis](https://www.basis.com.br) 
 
 | Agente | Papel |
 |--------|-------|
-| [`qa-adversarial`](agents/qa-adversarial.md) | Revisor adversarial da MR: parte da premissa de que o código quebra e procura o caso concreto que prova. Severidade ancorada no ambiente real e escopo por rodada, conforme a revisão da `basis-ci-gitlab`. Usado como subagente no Claude Code e no opencode. |
+| [`qa-adversarial`](agents/qa-adversarial.md) | Revisor adversarial proporcional da MR: estressa a mudança contra falhas realistas, aponta complexidade acidental (over-engineering) e aprova com clareza quando os ataques seguram. Severidade ancorada no ambiente real e R2+ somente delta, conforme a revisão da `basis-ci-gitlab`. Usado como subagente no Claude Code, opencode e agy. |
 | [`planejador`](agents/planejador.md) | Parceiro de planejamento: conduz a conversa para tirar as decisões da pessoa e não as toma por ela. Uma pergunta por vez, nunca responde às próprias perguntas, nenhuma pendência antes do fechamento, decisão só com fala e data. Retorno no modelo fixo da skill `orquestrador`. |
 
 O skills CLI não instala agentes. Aponte o diretório de agentes do harness para o arquivo
 do clone, para que um `git pull` traga as mudanças:
 
+- **Claude Code:** symlink para o arquivo do clone (direto ou via `~/.agents/agents/`):
+
 ```bash
 ln -sf ~/caminho/do/clone/skills/agents/qa-adversarial.md ~/.claude/agents/qa-adversarial.md
 ln -sf ~/caminho/do/clone/skills/agents/planejador.md ~/.claude/agents/planejador.md
 ```
+
+- **agy:** `~/.gemini/config/agents/qa-adversarial/agent.md` é um **arquivo gerado**, não link,
+  porque o `agy` só concede ferramentas de shell e escrita ao agente que declara `tools` no
+  frontmatter (o que conflita com o formato do Claude Code). Gere com
+  `skills/orquestrador/scripts/agy-gerar-papeis.sh` (a partir do clone) e rode novamente depois
+  de cada `git pull`; `agy agents` deve listá-lo. Se não listar, o coordenador entrega o arquivo
+  pelo prompt quando autorizado e registra a adaptação.
 
 ## Instalação
 
