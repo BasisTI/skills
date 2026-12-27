@@ -236,6 +236,14 @@ def get_flag(name, default=""):
 def canon_pr(url):
     return re.sub(r"(/pull/[0-9]+)/.*$", r"\1", url.strip())
 
+if args[:1] == ["version"]:
+    print(json.dumps({"versao": "2026.12.26", "api": 25, "api_min": 18}))
+    sys.exit(0)
+
+if args[:2] == ["pend", "avisos-entrega"]:
+    print("[]")
+    sys.exit(0)
+
 if args[:2] == ["us", "pr-aprovar"]:
     pr = canon_pr(get_flag("--pr"))
     sha = get_flag("--sha")
@@ -252,6 +260,7 @@ if args[:2] == ["us", "achado"]:
     sha = get_flag("--sha")
     modelo = get_flag("--modelo")
     variante = get_flag("--variante")
+    natureza = get_flag("--natureza", "decisao_humana")
 
     aprovado_sha = db["aprovacoes"].get(pr)
     if aprovado_sha and sha and sha == aprovado_sha:
@@ -269,24 +278,28 @@ if args[:2] == ["us", "achado"]:
     db_path.write_text(json.dumps(db), encoding="utf-8")
 
     acao = "corrigir_caso"
+    estagio = ""
     if n == 2:
         acao = "corrigir_classe_com_matriz"
     elif n >= 3:
-        acao = "interromper_e_decidir"
+        if natureza == "tecnica":
+            acao = "redesenhar_tecnico"
+            estagio = "redesenho_tecnico"
+        else:
+            acao = "interromper_e_decidir"
+            estagio = "aguardando_decisao"
 
     print(json.dumps({
         "achado": {"rodada": rodada, "ciclo": 1, "pr_url": pr, "classe_causa": classe},
         "avaliacao": {
+            "natureza": natureza,
+            "estagio": estagio,
             "pr_url": pr,
             "ocorrencias_rodadas": n,
             "acao": acao,
             "variantes_anteriores": vars_list,
             "modelos_envolvidos": mods,
             "decisao_unica": {"sequencia": 1, "escalada_codigo": f"esc-orq-144-c1-{classe}-e1"},
-            "opcoes": [
-                {"id": 1, "titulo": "Redesenhar invariante", "descricao": "Redesenhar a regra nos dois caminhos.", "acao": "resolver_episodio", "recomendada": True},
-                {"id": 2, "titulo": "Adiar decisão", "descricao": "Avaliar em outro momento.", "acao": "adiar", "recomendada": False},
-            ],
         },
     }))
     sys.exit(0)
@@ -298,33 +311,34 @@ export PATH="$FAKEBIN:$PATH"
 
 PR_144="https://github.com/BasisTI/orq/pull/77"
 
-o1=$("$REGISTRAR" --us orq/144 --rodada 1 --pr "$PR_144" --classe esforco_omitido --severidade bloqueante --variante "status sem esforco" --modelo gemini-4-neon-medium --pendencias-dir "$PEND_DIR")
-o2=$("$REGISTRAR" --us orq/144 --rodada 2 --pr "$PR_144" --classe diario_duplicado --severidade serio --variante "repeticao duplica diario" --modelo gpt-6.3-astra --pendencias-dir "$PEND_DIR")
-o3=$("$REGISTRAR" --us orq/144 --rodada 3 --pr "$PR_144" --classe esforco_omitido --severidade bloqueante --variante "renovacao herda esforco" --modelo claude-opus-5-5 --regressao --pendencias-dir "$PEND_DIR")
-o4=$("$REGISTRAR" --us orq/144 --rodada 4 --pr "$PR_144" --classe diario_duplicado --severidade serio --variante "recusa grava diario" --modelo gemini-4-neon-medium --pendencias-dir "$PEND_DIR")
-o5=$("$REGISTRAR" --us orq/144 --rodada 5 --pr "$PR_144" --classe esforco_omitido --severidade bloqueante --variante "reinicio perde esforco" --modelo gpt-6.3-astra --pendencias-dir "$PEND_DIR")
-o6=$("$REGISTRAR" --us orq/144 --rodada 6 --pr "$PR_144" --classe esforco_omitido --severidade bloqueante --variante "repeticao na mesma escalada" --modelo claude-opus-5-5 --pendencias-dir "$PEND_DIR")
+o1=$("$REGISTRAR" --us orq/144 --rodada 1 --pr "$PR_144" --classe esforco_omitido --severidade bloqueante --variante "status sem esforco" --justificativa "esforço omitido em status" --modelo gemini-4-neon-medium --pendencias-dir "$PEND_DIR")
+o2=$("$REGISTRAR" --us orq/144 --rodada 2 --pr "$PR_144" --classe diario_duplicado --severidade serio --variante "repeticao duplica diario" --justificativa "diário duplicado em replay" --modelo gpt-6.3-astra --pendencias-dir "$PEND_DIR")
+o3=$("$REGISTRAR" --us orq/144 --rodada 3 --pr "$PR_144" --classe esforco_omitido --severidade bloqueante --variante "renovacao herda esforco" --justificativa "esforço herdado indevidamente" --modelo claude-opus-5-5 --regressao --pendencias-dir "$PEND_DIR")
+o4=$("$REGISTRAR" --us orq/144 --rodada 4 --pr "$PR_144" --classe diario_duplicado --severidade serio --variante "recusa grava diario" --justificativa "recusa grava evento indevido" --modelo gemini-4-neon-medium --pendencias-dir "$PEND_DIR")
+o5=$("$REGISTRAR" --us orq/144 --rodada 5 --pr "$PR_144" --classe esforco_omitido --severidade bloqueante --variante "reinicio perde esforco" --justificativa "reinício perde esforço" --modelo gpt-6.3-astra --pendencias-dir "$PEND_DIR")
+o6=$("$REGISTRAR" --us orq/144 --rodada 6 --pr "$PR_144" --classe esforco_omitido --severidade bloqueante --variante "repeticao na mesma escalada" --justificativa "repetição na mesma escalada" --modelo claude-opus-5-5 --pendencias-dir "$PEND_DIR")
 
 if [ "$(jq -r '.sinal' <<<"$o1")" = "corrigir_caso" ] \
   && [ "$(jq -r '.sinal' <<<"$o2")" = "corrigir_caso" ] \
   && [ "$(jq -r '.sinal' <<<"$o3")" = "corrigir_classe_com_matriz" ] \
   && [ "$(jq -r '.sinal' <<<"$o4")" = "corrigir_classe_com_matriz" ] \
-  && [ "$(jq -r '.sinal' <<<"$o5")" = "interromper_e_decidir" ] \
-  && [ "$(ls -1 "$PEND_DIR"/*.md | wc -l)" -eq 1 ]; then
-  pend_a=$(jq -r '.pendencia_arquivo' <<<"$o5")
-  if grep -q "claude-opus-5-5" "$pend_a" && grep -q "gemini-4-neon-medium" "$pend_a" && grep -q "gpt-6.3-astra" "$pend_a"; then
-    ok "recorrência intercalada A/B/A/B/A com troca de modelo escala A na 3ª e gera pendência única (fixture orq)"
+  && [ "$(jq -r '.sinal' <<<"$o5")" = "redesenhar_tecnico" ] \
+  && [ "$(jq -r '.natureza' <<<"$o5")" = "tecnica" ] \
+  && [ "$(ls -A "$PEND_DIR" | wc -l)" -eq 0 ]; then
+  mods_o5=$(jq -r '.resultado.avaliacao.modelos_envolvidos | join(",")' <<<"$o5")
+  if [[ "$mods_o5" == *"claude-opus-5-5"* ]] && [[ "$mods_o5" == *"gemini-4-neon-medium"* ]] && [[ "$mods_o5" == *"gpt-6.3-astra"* ]]; then
+    ok "recorrência intercalada A/B/A/B/A com troca de modelo escala A na 3ª técnica para redesenhar_tecnico com zero pendências humanas (fixture orq)"
   else
-    fail "pendência gerada não registrou todos os modelos da sequência intercalada"
+    fail "avaliação da 3ª ocorrência não registrou todos os modelos da sequência intercalada: $mods_o5"
   fi
 else
-  fail "sequência intercalada A/B/A/B/A não retornou decisões esperadas"
+  fail "sequência intercalada A/B/A/B/A não retornou decisões esperadas: $o5"
 fi
 
 ap=$("$REGISTRAR" --aprovar-pr --us orq/144 --rodada 7 --pr "$PR_144" --sha a1b2c3d4e5f6789 --modelo gpt-6.3-astra)
 if [ "$(jq -r '.sinal' <<<"$ap")" = "pr_aprovada" ]; then
   rc_same=0
-  out_same=$("$REGISTRAR" --us orq/144 --rodada 8 --pr "$PR_144" --classe esforco_omitido --severidade serio --variante "tentativa apos troca de modelo" --sha a1b2c3d4e5f6789 --modelo claude-opus-5-5) || rc_same=$?
+  out_same=$("$REGISTRAR" --us orq/144 --rodada 8 --pr "$PR_144" --classe esforco_omitido --severidade serio --variante "tentativa apos troca de modelo" --justificativa "reabertura no mesmo sha" --sha a1b2c3d4e5f6789 --modelo claude-opus-5-5) || rc_same=$?
   if [ "$rc_same" -eq 3 ] && [ "$(jq -r '.sinal' <<<"$out_same")" = "pr_ja_aprovada_mesmo_sha" ]; then
     ok "PR aprovada com SHA inalterado recusa reabertura inclusive após troca de modelo (fixture orq)"
   else
@@ -334,7 +348,7 @@ else
   fail "--aprovar-pr não retornou pr_aprovada: $ap"
 fi
 
-out_new_sha=$("$REGISTRAR" --us orq/144 --rodada 9 --pr "$PR_144" --classe nova_classe --severidade menor --variante "novo sha" --sha f0e1d2c3b4a5968 --modelo claude-opus-5-5)
+out_new_sha=$("$REGISTRAR" --us orq/144 --rodada 9 --pr "$PR_144" --classe nova_classe --severidade menor --variante "novo sha" --justificativa "nova avaliação em sha distinto" --sha f0e1d2c3b4a5968 --modelo claude-opus-5-5)
 if [ "$(jq -r '.sinal' <<<"$out_new_sha")" = "corrigir_caso" ]; then
   ok "novo SHA na mesma PR volta a aceitar avaliação normalmente (fixture orq)"
 else

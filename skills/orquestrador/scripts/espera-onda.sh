@@ -2,8 +2,9 @@
 # Espera armada do coordenador (references/acompanhamento.md#worker-ativo-implica-espera-armada):
 # sai no primeiro sinal que exige o coordenador de volta.
 #
-# SOMENTE LEITURA: herdr-workers.sh estado (herdr agent get), orq pend list,
-# gh pr view / glab mr view. Feito para `run_in_background` no Claude Code (o
+# LEITURA de estado (`herdr-workers.sh estado`, `orq pend list`, `gh pr view` / `glab mr view`)
+# e, com `--onda`, CONSUMO PERSISTENTE do aviso na Central (`orq pend consumir-aviso`) para
+# disputar entrega única com o daemon. Feito para `run_in_background` no Claude Code (o
 # fim do comando acorda o turno) ou para rodar com --limite-s curto, em laço,
 # dentro do turno do Codex.
 #
@@ -28,11 +29,17 @@
 # `.<nome>.tmp` + `mv` (atômico); um relatório escrito aos poucos sairia no
 # primeiro byte.
 #
-# Pendência (--onda): dispara só para resposta POSTERIOR ao início desta
-# espera (`respondida_em` >= o instante de armar, em UTC). Resposta já lida e
-# ainda não resolvida não derruba a armada seguinte. Se o relógio do `orq`
-# diverge do desta máquina, ou a resposta caiu entre duas armadas, use
-# `--ignorar <chave>` (ex.: `infra-2025/438#P1`) para as já tratadas.
+# Pendência (--onda):
+# - Lote (`eh_lote == true`): detecta resposta nova ou parcial por item onde
+#   `resposta_versao > avisada_versao` (imune a relógio, inclusive com pai aberto sem
+#   `respondida_em`), consumindo cada item individualmente com `orq pend consumir-aviso --item <cod>=<ver>`.
+# - Avulsa (`eh_lote != true`): usa o filtro temporal `avisada_em` vazio e `respondida_em >= inicio`
+#   (sem `avisada_versao` na pendência simples; respostas alteradas entre armadas exigem `respondida_em`
+#   posterior ao início da armada), consumindo com `orq pend consumir-aviso --versao <resposta_versao>`.
+# - Em ambos os casos, só emite saída 6 para consumos confirmados (exit 0); disputa perdida
+#   (`aviso_ja_reivindicado` / `aviso_reservado_em_curso`) não gera erro, enquanto conflitos
+#   reais (ex.: `versao_inexistente`) ou falhas operacionais acumulam até saída 9.
+# `--ignorar <chave>` (ex.: `infra-2025/438#P1`) suprime chaves já tratadas.
 #
 # MR (--mr): com URL do GitLab no formato `.../-/merge_requests/<n>` o script
 # passa `-R <grupo/projeto>` ao `glab`, que então funciona de qualquer cwd.
@@ -172,6 +179,19 @@ fim() {  # fim <código> <sinal> <detalhe>
 
 inicio=$(date +%s)
 
+# Extrai .error.code do envelope JSON em stderr do orq (tolerando avisos de versão e multilinha).
+extrair_codigo_erro_orq() {
+  local txt="${1:-}"
+  [ -n "$txt" ] || { printf ''; return 0; }
+  jq -rn --arg s "$txt" '
+    ($s | indices("{")) as $idxs |
+    [ $idxs[] | ($s[.:] | try fromjson catch null)
+      | select(type == "object" and (.error.code? | type == "string" and length > 0))
+      | .error.code ]
+    | first // ""
+  ' 2>/dev/null || true
+}
+
 # chamar <comando> [args...]: roda sob `timeout`, nunca além do que resta do limite.
 chamar() {
   local resta=$((LIMITE_S - ($(date +%s) - inicio)))
@@ -228,21 +248,102 @@ while :; do
   done
 
   if [ -n "$ONDA" ]; then
-    if pend=$(chamar orq pend list --respondidas --onda "$ONDA" --output json 2>&1) &&
+    # US #158 / #181: separa stderr (avisos de versão da API) da listagem JSON, suporta lotes com
+    # resposta parcial (pai aberto sem respondida_em) e consome cada item/versão individualmente
+    # via `orq pend consumir-aviso`, distinguindo disputa (exit 4) de falha operacional.
+    pend_err=$(mktemp "${TMPDIR:-/tmp}/espera-onda-pend.XXXXXX")
+    pend_rc=0
+    pend=$(chamar orq pend list --respondidas --onda "$ONDA" --output json 2>"$pend_err") || pend_rc=$?
+    pend_err_txt=$(cat "$pend_err" 2>/dev/null || true)
+    rm -f "$pend_err"
+    if [ "$pend_rc" -eq 0 ] &&
        novas=$(jq -c --argjson ini "$inicio" --argjson ign "$ign" '
          if type != "array" then error("saída não é lista") else . end
          | [ .[] | select(((.chave // "") as $c | $ign | index($c)) | not)
-                 | select(((.respondida_em // "" | sub("\\.[0-9]+"; "") | try fromdateiso8601 catch 0)) >= $ini) ]
+                 | select(
+                     if (.eh_lote == true) then
+                       ([(.itens // [])[] | ((.resposta_versao // 0) > (.avisada_versao // 0))] | any)
+                     else
+                       (((.avisada_em // "") == "") and
+                        (((.respondida_em // "" | sub("\\.[0-9]+"; "") | try fromdateiso8601 catch 0)) >= $ini))
+                     end
+                   ) ]
        ' <<<"$pend" 2>&1); then
-      falhas_pend=0
       qtd=$(jq 'length' <<<"$novas")
       if [ "$qtd" -gt 0 ]; then
-        chaves=$(jq -r '[.[] | (.chave // "?")] | join(" ")' <<<"$novas")
-        fim 6 pendencia "$qtd resposta(s) nova(s) na onda $ONDA: $chaves"
+        chaves_ganhas=()
+        erro_consumo=0
+        ultimo_erro_consumo=""
+        while IFS= read -r item_json; do
+          [ -n "$item_json" ] || continue
+          ch=$(jq -r '.chave // ""' <<<"$item_json")
+          [ -n "$ch" ] || continue
+          eh_lote=$(jq -r '.eh_lote // false' <<<"$item_json")
+          if [ "$eh_lote" = "true" ]; then
+            itens_ganhos=()
+            while IFS= read -r iv; do
+              [ -n "$iv" ] || continue
+              c_err=$(mktemp "${TMPDIR:-/tmp}/espera-onda-cons.XXXXXX")
+              cons_rc=0
+              chamar orq pend consumir-aviso "$ch" --por espera --tipo resposta --item "$iv" >/dev/null 2>"$c_err" || cons_rc=$?
+              c_err_txt=$(cat "$c_err" 2>/dev/null || true)
+              rm -f "$c_err"
+              if [ "$cons_rc" -eq 0 ]; then
+                itens_ganhos+=("$iv")
+              elif [ "$cons_rc" -eq 4 ]; then
+                c_cod=$(extrair_codigo_erro_orq "$c_err_txt")
+                if [ "$c_cod" != "aviso_ja_reivindicado" ] && [ "$c_cod" != "aviso_reservado_em_curso" ]; then
+                  erro_consumo=1
+                  ultimo_erro_consumo="${c_cod:-exit 4}: ${c_err_txt:-conflito inesperado}"
+                fi
+              else
+                erro_consumo=1
+                ultimo_erro_consumo="${c_err_txt:-exit $cons_rc}"
+              fi
+            done < <(jq -r '(.itens // [])[] | select((.resposta_versao // 0) > (.avisada_versao // 0)) | "\(.codigo)=\(.resposta_versao)"' <<<"$item_json")
+            if [ "${#itens_ganhos[@]}" -gt 0 ]; then
+              chaves_ganhas+=("${ch}(${itens_ganhos[*]})")
+            fi
+          else
+            ver=$(jq -r 'if ((.resposta_versao // 0) | tonumber) >= 1 then .resposta_versao else 1 end' <<<"$item_json")
+            c_err=$(mktemp "${TMPDIR:-/tmp}/espera-onda-cons.XXXXXX")
+            cons_rc=0
+            chamar orq pend consumir-aviso "$ch" --por espera --tipo resposta --versao "$ver" >/dev/null 2>"$c_err" || cons_rc=$?
+            c_err_txt=$(cat "$c_err" 2>/dev/null || true)
+            rm -f "$c_err"
+            if [ "$cons_rc" -eq 0 ]; then
+              chaves_ganhas+=("$ch")
+            elif [ "$cons_rc" -eq 4 ]; then
+              c_cod=$(extrair_codigo_erro_orq "$c_err_txt")
+              if [ "$c_cod" != "aviso_ja_reivindicado" ] && [ "$c_cod" != "aviso_reservado_em_curso" ]; then
+                erro_consumo=1
+                ultimo_erro_consumo="${c_cod:-exit 4}: ${c_err_txt:-conflito inesperado}"
+              fi
+            else
+              erro_consumo=1
+              ultimo_erro_consumo="${c_err_txt:-exit $cons_rc}"
+            fi
+          fi
+        done < <(jq -c '.[]' <<<"$novas")
+        if [ "${#chaves_ganhas[@]}" -gt 0 ]; then
+          falhas_pend=0
+          fim 6 pendencia "${#chaves_ganhas[@]} resposta(s) nova(s) na onda $ONDA: ${chaves_ganhas[*]}"
+        elif [ "$erro_consumo" -eq 1 ]; then
+          falhas_pend=$((falhas_pend + 1))
+          erro_pend=$(printf '%s' "$ultimo_erro_consumo" | head -c 200 | tr '\n' ' ')
+          if [ "$falhas_pend" -ge "$FALHAS_MAX" ]; then
+            fim 9 fonte-indisponivel "orq pend consumir-aviso falhou $FALHAS_MAX voltas seguidas: $erro_pend"
+          fi
+        else
+          # Todos os itens estavam em disputa/consumidos pelo daemon (exit 4): não é erro de fonte.
+          falhas_pend=0
+        fi
+      else
+        falhas_pend=0
       fi
     else
       falhas_pend=$((falhas_pend + 1))
-      erro_pend=$(printf '%s' "${novas:-$pend}" | head -c 200 | tr '\n' ' ')
+      erro_pend=$(printf '%s' "${novas:-${pend_err_txt:-$pend}}" | head -c 200 | tr '\n' ' ')
       if [ "$falhas_pend" -ge "$FALHAS_MAX" ]; then
         fim 9 fonte-indisponivel "orq pend list falhou $FALHAS_MAX voltas seguidas: $erro_pend"
       fi
