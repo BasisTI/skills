@@ -1,43 +1,30 @@
-# Exemplo: copie para config/orquestrador.toml no coordenador e personalize.
-# Modelos abaixo reproduzem o piloto; disponibilidade deve ser validada.
+# Exemplo de configuração do coordenador.
+# Copie para config/orquestrador.toml e personalize; overrides locais vão em config/orquestrador.local.toml.
+
 [coordenador]
 artefatos = "~/tmp/orquestrador"
 max_executores = 2
-max_revisores = 1
-max_builds_pesados = 1
+max_revisores = 4
+max_builds_pesados = 3 # Sem flock por padrão
 min_memoria_disponivel_gib = 4
 retencao_dias = 14
-# Dono (assigned_to) das US que o coordenador cria; username do Taiga. Sobrescrito por projeto.
-taiga_responsavel_padrao = "cedriclamalle"
+taiga_responsavel_padrao = "usuario.taiga" # Sobrescrito por projeto
 
-# Autorização permanente: vale para qualquer harness coordenador.
-# Mantenha só o que o usuário autorizou.
 [autonomia]
 modo_autonomo = true
-# Transições derivadas de evento comprovado, sem pergunta:
-# - "Ready for test": MR mesclada e o ambiente de teste roda a versão do merge.
-# - "Waiting for deployment:testado": projeto com develop; a pessoa diz que testou.
-# - "Done:main": projeto com develop; o commit da US chegou à main (release).
-# - "Done:testado-main": projeto com branch_base = main; a pessoa diz que testou.
-# - "Done:config": story com a tag config, MR mesclada e pipeline da branch base verde.
+# Transições derivadas de evento comprovado:
+# - "Ready for test", "Waiting for deployment:testado", "Done:main", "Done:testado-main", "Done:config"
 transicoes_automaticas = ["Ready for test", "Waiting for deployment:testado", "Done:main", "Done:testado-main", "Done:config"]
-# Merge automático só quando a MR aponta para uma branch desta lista, com tudo isto
-# conferido no head: revisão independente aprovada nesse SHA, pipeline verde nesse SHA,
-# quality gate do Sonar OK (projeto que usa Sonar), sem Draft, sem discussão bloqueante
-# aberta e sem conflito. MR atrás da base traz a base antes (ação "rebase-conflito") e as
-# condições valem de novo no head novo. Merge na main e em qualquer outra branch (staging) continua humano.
+# Branches de destino elegíveis a merge automático (com revisão, CI, Sonar e head limpo conferidos).
+# Sobrescreva por projeto em [projetos.<chave>.autonomia] (ex.: ["main"]).
 merge_automatico = ["develop"]
-# Ações sem pergunta:
-# - "limpeza": fechar panes, remover worktree, branches e pastas da US depois do merge.
-# - "tirar-draft": revisão aprovada no head e CI verde.
-# - "rebase-conflito": MR atrás da base, com ou sem conflito; o executor traz a base e o revisor confirma o delta.
-# - "par-padrao": "despacha" sem executor/revisor usa implementacao-padrao e revisao-padrao.
-acoes_automaticas = ["limpeza", "tirar-draft", "rebase-conflito", "par-padrao"]
+# Ações automáticas opt-in:
+# - "limpeza", "tirar-draft", "rebase-conflito", "par-padrao"
+# - "hotspot-revisado": marcar Security Hotspot Safe/Fixed no Sonar com justificativa escrita (nunca cobre issue/bug/vulnerabilidade)
+acoes_automaticas = ["limpeza", "tirar-draft", "rebase-conflito", "par-padrao", "hotspot-revisado"]
 
-# Família explícita em todo alias (orq #139): nunca inferir apenas do cliente (`harness`) ou esforço.
-# Mapeamento canônico: Neon -> "gemini"; Sol e Astra -> "gpt"; Fable, Sonnet e Opus -> "claude";
-# DeepSeek -> "deepseek"; GLM -> "glm" (famílias próprias mesmo sob o mesmo cliente).
-# Modelo desconhecido ou sem família explícita não é aceito automaticamente.
+# Todo alias declara `familia` explicitamente (gemini, gpt, claude, deepseek, glm...).
+# Revisor sempre usa família distinta de qualquer executor do delta.
 [aliases.implementacao-padrao]
 harness = "claude-code"
 modelo = "claude-opus-5-5"
@@ -45,8 +32,6 @@ familia = "claude"
 esforco = "medium"
 ambiente = "local"
 
-# Revisor padrão: GPT-6.3 Astra Medium e depois Sol Medium, sempre respeitando separação de família
-# em relação a quem implementou o delta. Sol e Astra são ambos "gpt" e não formam par entre si.
 [aliases.revisao-padrao]
 harness = "codex"
 modelo = "gpt-6.3-astra"
@@ -61,10 +46,6 @@ familia = "gpt"
 esforco = "medium"
 ambiente = "local"
 
-# Alternativos de revisão (família claude): entram quando os anteriores estão indisponíveis ou
-# pertencem à mesma família do executor do delta.
-# Se compartilharem a mesma cota no ambiente, declare o mesmo `cota_grupo` nos dois aliases;
-# Fable só é tentado se tiver cota independente disponível.
 [aliases.revisao-fallback]
 harness = "claude-code"
 modelo = "claude-opus-5-5"
@@ -86,8 +67,6 @@ familia = "claude"
 esforco = "medium"
 ambiente = "local"
 
-# Planejamento complexo: Fable é temporário (sem expiração presumida por data).
-# O fallback permanente (planejamento-astra e planejamento-agy) independe da disponibilidade de Fable.
 [aliases.planejamento-complexo]
 harness = "claude-code"
 modelo = "claude-fable-5-2"
@@ -102,10 +81,7 @@ familia = "gpt"
 esforco = "high"
 ambiente = "local"
 
-# Aliases agy: entram nas cadeias de [[selecao]] abaixo respeitando separação de família.
-# Valem também como alias avulso, escolhido explicitamente (dentro do contrato de famílias).
-# O id completo vai em "modelo" (o esforço já vem nele) e "esforco" fica vazio: o lançamento
-# passa só --model <id>, sem --effort. Confira os ids em `agy models`.
+# Aliases agy: id completo de `agy models` em `modelo` e `esforco = ""`.
 [aliases.implementacao-agy]
 harness = "agy"
 modelo = "gemini-4-neon-medium"
@@ -155,8 +131,7 @@ risco = "*"
 alias = "planejamento-padrao"
 fallback = ["planejamento-astra", "planejamento-agy"]
 
-# Identidade GitLab por papel: o pane do worker recebe GLAB_CONFIG_DIR com este caminho.
-# O token fica no config.yml desse diretório (chmod 600), nunca aqui. Papel sem entrada usa o glab do usuário.
+# Identidade GitLab por papel (GLAB_CONFIG_DIR com config.yml 600; nunca coloque tokens aqui).
 [identidades.implementacao]
 glab_config_dir = "/home/<usuario>/.config/glab-agentes/executor"
 
@@ -165,19 +140,17 @@ glab_config_dir = "/home/<usuario>/.config/glab-agentes/revisor"
 
 [ambientes.local]
 runtime = "herdr"
-# Capacidades só passam para verificadas após o pré-voo.
 permissoes_verificadas = false
-qa_adversarial_modo = "nativo" # ou "arquivo", com autorização explícita (agy: "nativo" exige `agy agents` listar o papel)
+qa_adversarial_modo = "nativo" # ou "arquivo", com autorização explícita
 
 [projetos.exemplo]
 caminho = "/caminho/absoluto/do/repositorio"
-taiga_project_id = 0 # substituir pelo ID real
-taiga_slug = "exemplo" # slug do board: --project da taiga-cli e projeto das US no orq
-branch_base = "develop" # conferir no alvo; pode ser main
+taiga_project_id = 0
+taiga_slug = "exemplo"
+branch_base = "develop"
 memoria_config = "/caminho/da/.ai-memory.toml"
-fluxo = "basis-ci-gitlab" # adaptações ficam nas instruções do alvo
-# taiga_responsavel_padrao = "outra.pessoa" # opcional: vale no lugar do valor de [coordenador]
+fluxo = "basis-ci-gitlab"
 
-# Sobrescrita por projeto; a lista substitui a global.
 # [projetos.exemplo.autonomia]
+# merge_automatico = ["main"]
 # transicoes_automaticas = ["Done:config"]

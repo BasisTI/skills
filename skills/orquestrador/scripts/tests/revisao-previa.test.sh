@@ -89,10 +89,9 @@ from pathlib import Path
 skill_dir = Path(sys.argv[1])
 alvos = [
     skill_dir / "SKILL.md",
-    skill_dir / "references/despacho.md",
-    skill_dir / "references/revisao-previa.md",
-    skill_dir / "assets/proposta-desenho.md",
-    skill_dir / "assets/parecer-desenho.md",
+    skill_dir / "references/ondas-e-despacho.md",
+    skill_dir / "references/revisao-e-conclusao.md",
+    skill_dir / "assets/pacote-worker.md",
 ]
 
 erros = []
@@ -128,31 +127,10 @@ else
   fail "validação de links relativos"
 fi
 
-# 2. Requisitos documentais mínimos na referência e nos modelos
-REF="$SKILL_DIR/references/revisao-previa.md"
-PROP="$SKILL_DIR/assets/proposta-desenho.md"
-PAR="$SKILL_DIR/assets/parecer-desenho.md"
-
-assert_grep "sinal concorrência" "Concorrência" "$REF"
-assert_grep "sinal identidade" "Identidade" "$REF"
-assert_grep "sinal recuperação" "Recuperação" "$REF"
-assert_grep "sinal migração" "Migração" "$REF"
-assert_grep "sinal integração entre repositórios" "Integração entre repositórios" "$REF"
-assert_grep "exemplo ilustrativo US #143" "US #143.*checks de CI homônimos concorrentes" "$REF"
-assert_grep "exemplo ilustrativo US #144" "US #144.*identidade da tentativa nos caminhos de status e renovação" "$REF"
-assert_grep "exemplo ilustrativo US #145" "US #145" "$REF"
-assert_grep "ciclo da US na Central" "ciclo da US na Central" "$REF"
-assert_grep "operação antes do SHA sem --sha" "sem \`--sha\`" "$REF"
-assert_grep "sem duas reservas simultâneas" "duas reservas de agente simultâneas" "$REF"
-assert_grep "sem retomada automática sem despacho válido" "retomada automática.*despacho válido" "$REF"
-assert_grep "limite de 1 análise e 1 consolidação" "uma análise.*uma consolidação" "$REF"
-assert_grep "preservação R1 completa" "revisão R1 continua completa" "$REF"
-assert_grep "modelo proposta: caminhos" "## Caminhos e componentes afetados" "$PROP"
-assert_grep "modelo proposta: regras" "## Regras de comportamento e invariantes" "$PROP"
-assert_grep "modelo proposta: limites" "## Limites e exclusões" "$PROP"
-assert_grep "modelo proposta: testes" "## Estratégia de testes" "$PROP"
-assert_grep "modelo parecer: premissas frágeis" "## Premissas frágeis" "$PAR"
-assert_grep "modelo parecer: caminhos omitidos" "## Caminhos omitidos e riscos de desenho" "$PAR"
+# 2. Requisitos documentais mínimos da nota enxuta de desenho prévio (desenho.md)
+REF="$SKILL_DIR/references/revisao-e-conclusao.md"
+assert_grep "nota curta de desenho prévio" "desenho\.md" "$REF"
+assert_grep "restrito a mudanças irreversíveis" "irreversíveis" "$REF"
 
 # 3. Caso 1 — simples (direto)
 US1="$TMP/orq/TG-901"
