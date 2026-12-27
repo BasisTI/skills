@@ -31,11 +31,11 @@
 #
 # Pendência (--onda):
 # - Lote (`eh_lote == true`): detecta resposta nova ou parcial por item onde
-#   `resposta_versao > avisada_versao` (inclusive com pai aberto sem `respondida_em`),
-#   consumindo cada item individualmente com `orq pend consumir-aviso --item <cod>=<ver>`.
-# - Avulsa (`eh_lote != true`): exige `avisada_em` vazio e `resposta_versao > avisada_versao`
-#   (imune a relógio em respostas alteradas) ou `respondida_em >= inicio` em formato legado,
-#   consumindo com `orq pend consumir-aviso --versao <n>`.
+#   `resposta_versao > avisada_versao` (imune a relógio, inclusive com pai aberto sem
+#   `respondida_em`), consumindo cada item individualmente com `orq pend consumir-aviso --item <cod>=<ver>`.
+# - Avulsa (`eh_lote != true`): usa o filtro temporal `avisada_em` vazio e `respondida_em >= inicio`
+#   (sem `avisada_versao` na pendência simples; respostas alteradas entre armadas exigem `respondida_em`
+#   posterior ao início da armada), consumindo com `orq pend consumir-aviso --versao <resposta_versao>`.
 # - Em ambos os casos, só emite saída 6 para consumos confirmados (exit 0); disputa perdida
 #   (`aviso_ja_reivindicado` / `aviso_reservado_em_curso`) não gera erro, enquanto conflitos
 #   reais (ex.: `versao_inexistente`) ou falhas operacionais acumulam até saída 9.
@@ -265,14 +265,7 @@ while :; do
                        ([(.itens // [])[] | ((.resposta_versao // 0) > (.avisada_versao // 0))] | any)
                      else
                        (((.avisada_em // "") == "") and
-                        (
-                          if ((.resposta_versao // 0) > 0) then
-                            (((.resposta_versao // 0) > (.avisada_versao // 0)) and
-                             (((.avisada_versao // 0) > 0) or ((.respondida_em // "") == "") or (((.respondida_em // "" | sub("\\.[0-9]+"; "") | try fromdateiso8601 catch 0)) >= $ini)))
-                          else
-                            (((.respondida_em // "" | sub("\\.[0-9]+"; "") | try fromdateiso8601 catch 0)) >= $ini)
-                          end
-                        ))
+                        (((.respondida_em // "" | sub("\\.[0-9]+"; "") | try fromdateiso8601 catch 0)) >= $ini))
                      end
                    ) ]
        ' <<<"$pend" 2>&1); then

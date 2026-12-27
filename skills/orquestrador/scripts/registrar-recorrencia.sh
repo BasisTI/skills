@@ -339,7 +339,10 @@ validar_destino_lote() {
   local cargs=()
   [ -n "$COORD" ] && cargs+=(--coord "$COORD")
 
-  # 1. Prova positiva de US, onda aberta, coordenador titular e ciclo vigente via `orq snapshot`.
+  # 1. Prova positiva de US, onda aberta, coordenador efetivo (precedência --coord > ORQ_COORD > HERDR_PANE_ID)
+  #    e ciclo vigente via `orq snapshot`.
+  local coord_efetivo="${COORD:-${ORQ_COORD:-}}"
+  local pane_env="${HERDR_PANE_ID:-}"
   local s_err s_out s_err_txt s_cod s_junto s_rc=0
   s_err=$(novo_tmp)
   s_out=$(orq snapshot "${cargs[@]}" --output json 2>"$s_err") || s_rc=$?
@@ -374,20 +377,35 @@ validar_destino_lote() {
     --arg proj "$US_PROJETO" \
     --argjson ref "$US_REF" \
     --argjson ciclo "$CICLO" \
-    --arg coord "$COORD" \
+    --arg coord "$coord_efetivo" \
+    --arg pane "$pane_env" \
     --arg slug "$slug_esperado" '
-    [ (.coordenadores // [])[] | .nome as $cnome |
+    (.coordenadores // []) as $coords |
+    # Resolve coordenador efetivo pela precedência da CLI: --coord > ORQ_COORD > HERDR_PANE_ID
+    (
+      if $coord != "" then $coord
+      elif $pane != "" then
+        ([$coords[] | select((.pane_id // "") == $pane) | .nome] | first // "__PANE_NAO_ENCONTRADO__")
+      else "" end
+    ) as $coord_alvo |
+    [ $coords[] | .nome as $cnome |
       (.ondas // [])[] | .id as $oid |
       (.us // [])[] | select(.projeto == $proj and .ref == $ref) |
       {coord: $cnome, onda_id: $oid, ciclo: (.ciclo // 0),
        pend_slug: ([(.pendencias // [])[] | select(.slug == $slug) | .chave] | first // "")}
     ] as $matches |
-    if ($matches | length) == 0 then
+    if $coord_alvo == "__PANE_NAO_ENCONTRADO__" then
+      "erro:pane \($pane) não corresponde a nenhum coordenador registrado no snapshot; informe --coord"
+    elif ($matches | length) == 0 then
       "erro:US \($proj)/\($ref) não encontrada em onda aberta na Central"
-    elif ($coord != "" and ([$matches[] | select(.coord == $coord)] | length) == 0) then
-      "erro:coordenador divergente: esperado \($coord), encontrado \([$matches[].coord] | join(", "))"
+    elif ($coord_alvo != "" and ([$matches[] | select(.coord == $coord_alvo)] | length) == 0) then
+      "erro:coordenador divergente: efetivo \($coord_alvo), dono da US \([$matches[].coord] | join(", "))"
+    elif ($coord_alvo == "" and ($coords | length) > 1) then
+      "erro:múltiplos coordenadores ativos no snapshot sem --coord, ORQ_COORD ou HERDR_PANE_ID; informe --coord"
+    elif ($coord_alvo == "" and ($matches | length) > 1) then
+      "erro:US \($proj)/\($ref) aparece em múltiplos contextos sem --coord explícito"
     else
-      (if $coord != "" then [$matches[] | select(.coord == $coord)][0] else $matches[0] end) as $m |
+      (if $coord_alvo != "" then [$matches[] | select(.coord == $coord_alvo)][0] else $matches[0] end) as $m |
       if $m.ciclo != $ciclo then
         "erro:ciclo divergente: US \($proj)/\($ref) está no ciclo vigente \($m.ciclo), mas foi solicitado ciclo \($ciclo)"
       else
@@ -457,8 +475,10 @@ validar_destino_lote() {
           "escalada \($it.escalada_codigo) pertence à classe \($d.classe_causa), não a \($it.classe_causa)"
         elif ($d.natureza // "") != "decisao_humana" then
           "escalada \($it.escalada_codigo) tem natureza \($d.natureza), não decisao_humana"
-        elif ($d.rodada != null and $d.rodada > $rodada) then
-          "escalada \($it.escalada_codigo) pertence à rodada \($d.rodada), posterior à rodada \($rodada)"
+        elif ($d.escalada_rodada != null and $d.escalada_rodada != $rodada) then
+          "escalada \($it.escalada_codigo) pertence à rodada \($d.escalada_rodada), diferente da rodada \($rodada)"
+        elif ($d.escalada_rodada == null and $d.rodada != null and $d.rodada != $rodada) then
+          "escalada \($it.escalada_codigo) pertence à rodada \($d.rodada), diferente da rodada \($rodada)"
         elif (($d.status // "aberta") != "aberta") then
           if ($replay_loc == 1 and $pend_slug != "" and ($d.pendencia_chave // "") == $pend_slug) then empty
           else "escalada \($it.escalada_codigo) não está aberta (status=\($d.status))" end
@@ -662,6 +682,10 @@ if [ "$FECHAR_LOTE" -eq 1 ]; then
     exit 1
   fi
 
+  # Registra se já existia .erro.txt antes de chamar o importador (para nunca remover diagnóstico alheio).
+  erro_txt_preexistente=0
+  [ -e "${pend_arquivo%.md}.erro.txt" ] && erro_txt_preexistente=1
+
   # Comprova positivamente a importação na Central (inclusive em replay após timeout anterior).
   imp_err=$(novo_tmp)
   imp_rc=0
@@ -679,9 +703,15 @@ if [ "$FECHAR_LOTE" -eq 1 ]; then
     imp_cod=$(extrair_codigo_erro "$imp_err_txt" "$imp_out")
     case "$imp_cod" in
       pendencia_invalida|escopo_divergente|lote_divergente|vinculo_duplicado|episodio_nao_elegivel|uso|symlink_fora_da_raiz)
-        # Remove somente arquivo criado nesta chamada quando há recusa determinística comprovada.
+        # Remove somente arquivo criado nesta chamada SE ainda tiver bytes idênticos aos gerados aqui,
+        # e só remove .erro.txt se não era preexistente (nunca remove arquivo ou diagnóstico alheio).
         if [ "$arquivo_criado_agora" -eq 1 ]; then
-          rm -f "$pend_arquivo" "${pend_arquivo%.md}.erro.txt"
+          if [ -f "$pend_arquivo" ] && cmp -s "$conteudo_tmp" "$pend_arquivo"; then
+            rm -f "$pend_arquivo"
+          fi
+          if [ "$erro_txt_preexistente" -eq 0 ]; then
+            rm -f "${pend_arquivo%.md}.erro.txt"
+          fi
         fi
         jq -cn --arg sinal erro_importacao_lote --arg pendencia_arquivo "$pend_arquivo" --arg erro "$imp_junto" \
           '{sinal: $sinal, pendencia_arquivo: $pendencia_arquivo, erro: $erro}'
@@ -768,6 +798,16 @@ if [ -z "$just_limpa" ]; then
   fi
 fi
 
+# Valida limites individuais de 500 caracteres antes do envio (espelha validarNovoAchado da Central).
+just_len=$(jq -rn --arg s "$just_limpa" '$s | length')
+if [ "$just_len" -gt 500 ]; then
+  uso "--justificativa excede o limite de 500 caracteres da Central (${just_len})"
+fi
+ev_in_len=$(jq -rn --arg s "$ev_limpa" '$s | length')
+if [ "$ev_in_len" -gt 500 ]; then
+  uso "--evidencia excede o limite de 500 caracteres da Central (${ev_in_len})"
+fi
+
 # Fixa classificação, abertura imediata, justificativa e evidência dentro do limite de 500 chars
 # da Central sem truncar silenciosamente a distinção (inclui hash determinístico quando > 500).
 evidencia_bruta="[nat=${NATUREZA};imed=${DECISAO_IMEDIATA};just=${just_limpa}]${ev_limpa:+ ${ev_limpa}}"
@@ -830,7 +870,9 @@ fi
 acao=$(jq -r '.avaliacao.acao // ""' <<<"$out")
 nat_out=$(jq -r '.avaliacao.natureza // ""' <<<"$out")
 estagio_out=$(jq -r '.avaliacao.estagio // ""' <<<"$out")
+esc_cod_out=$(jq -r '.avaliacao.decisao_unica.escalada_codigo // ""' <<<"$out")
 episodio_previo=false
+divergencia_natureza=false
 
 case "$acao" in
   corrigir_caso|corrigir_classe_com_matriz|redesenhar_tecnico|escalar_tecnico|bloquear_impedimento|interromper_e_decidir|decisao_resolvida) ;;
@@ -841,26 +883,54 @@ case "$acao" in
     ;;
 esac
 
-# Só considera servidor incompatível quando .avaliacao.natureza está ausente em resposta legada (pré-v16).
-# Quando .avaliacao.natureza == "decisao_humana" numa entrada técnica, um episódio humano/legado
-# já aberto prevaleceu na Central e deve ser preservado sem auditar/reconciliar automaticamente.
-if [ "$NATUREZA" = "tecnica" ] && [ "$acao" = "interromper_e_decidir" ]; then
-  if [ -z "$nat_out" ]; then
-    jq -cn --arg sinal orq_desatualizado --argjson resultado "$out" \
-      '{sinal: $sinal, acao_requerida: "servidor orq incompatível com recorrência técnica v16+; atualize antes de prosseguir", resultado: $resultado}'
-    exit 4
-  fi
-  if [ "$nat_out" = "decisao_humana" ]; then
-    episodio_previo=true
-  fi
-elif [ -z "$nat_out" ] || { [ "$nat_out" != "tecnica" ] && [ "$nat_out" != "decisao_humana" ]; }; then
+# Detecção de servidor pré-v16: resposta legada interromper_e_decidir sem campo .avaliacao.natureza.
+if [ "$NATUREZA" = "tecnica" ] && [ "$acao" = "interromper_e_decidir" ] && [ -z "$nat_out" ]; then
+  jq -cn --arg sinal orq_desatualizado --argjson resultado "$out" \
+    '{sinal: $sinal, acao_requerida: "servidor orq incompatível com recorrência técnica v16+; atualize antes de prosseguir", resultado: $resultado}'
+  exit 4
+fi
+
+# Valida domínio de natureza ANTES de qualquer exceção.
+if [ "$nat_out" != "tecnica" ] && [ "$nat_out" != "decisao_humana" ]; then
   jq -cn --arg sinal resposta_invalida --arg natureza "$nat_out" --argjson resultado "$out" \
     '{sinal: $sinal, erro: "natureza ausente ou inválida na resposta da Central", natureza: (if $natureza == "" then null else $natureza end), resultado: $resultado}'
   exit 1
-elif [ "$NATUREZA" = "decisao_humana" ] && [ "$nat_out" != "decisao_humana" ]; then
-  jq -cn --arg sinal resposta_invalida --arg natureza "$nat_out" --argjson resultado "$out" \
-    '{sinal: $sinal, erro: "natureza retornada pela Central incompatível com decisao_humana", natureza: $natureza, resultado: $resultado}'
-  exit 1
+fi
+
+# Valida coerência entre natureza efetiva e ação retornada.
+case "$acao" in
+  redesenhar_tecnico|escalar_tecnico|bloquear_impedimento)
+    if [ "$nat_out" != "tecnica" ]; then
+      jq -cn --arg sinal resposta_invalida --arg acao "$acao" --arg natureza "$nat_out" --argjson resultado "$out" \
+        '{sinal: $sinal, erro: "ação técnica incoerente com natureza retornada pela Central", acao: $acao, natureza: $natureza, resultado: $resultado}'
+      exit 1
+    fi
+    ;;
+  interromper_e_decidir)
+    if [ "$nat_out" != "decisao_humana" ]; then
+      jq -cn --arg sinal resposta_invalida --arg acao "$acao" --arg natureza "$nat_out" --argjson resultado "$out" \
+        '{sinal: $sinal, erro: "interromper_e_decidir incoerente com natureza retornada pela Central", acao: $acao, natureza: $natureza, resultado: $resultado}'
+      exit 1
+    fi
+    ;;
+esac
+
+# Quando a natureza efetiva difere da solicitada, preserva o episódio efetivo comprovado em ambos os
+# sentidos (humano prévio sobre entrada técnica OU técnico prévio sobre entrada humana) sem reclassificar.
+if [ "$nat_out" != "$NATUREZA" ]; then
+  if [ "$NATUREZA" = "tecnica" ] && [ "$nat_out" = "decisao_humana" ] && \
+     [ -n "$esc_cod_out" ] && { [ "$acao" = "interromper_e_decidir" ] || [ "$acao" = "decisao_resolvida" ]; }; then
+    episodio_previo=true
+    divergencia_natureza=true
+  elif [ "$NATUREZA" = "decisao_humana" ] && [ "$nat_out" = "tecnica" ] && \
+       [ -n "$esc_cod_out" ] && { [ "$acao" = "redesenhar_tecnico" ] || [ "$acao" = "escalar_tecnico" ] || [ "$acao" = "bloquear_impedimento" ] || [ "$acao" = "decisao_resolvida" ]; }; then
+    episodio_previo=true
+    divergencia_natureza=true
+  else
+    jq -cn --arg sinal resposta_invalida --arg natureza_pedida "$NATUREZA" --arg natureza "$nat_out" --arg acao "$acao" --argjson resultado "$out" \
+      '{sinal: $sinal, erro: "natureza retornada diverge da solicitada sem episódio efetivo comprovado", natureza_pedida: $natureza_pedida, natureza: $natureza, acao: $acao, resultado: $resultado}'
+    exit 1
+  fi
 fi
 
 jq -cn \
@@ -868,6 +938,7 @@ jq -cn \
   --arg natureza "$nat_out" \
   --arg estagio "$estagio_out" \
   --argjson episodio_previo_preservado "$episodio_previo" \
+  --argjson divergencia_natureza "$divergencia_natureza" \
   --argjson resultado "$out" \
-  '{sinal: $sinal, natureza: $natureza, estagio: (if $estagio == "" then null else $estagio end), episodio_previo_preservado: $episodio_previo_preservado, pendencia_arquivo: null, resultado: $resultado}'
+  '{sinal: $sinal, natureza: $natureza, estagio: (if $estagio == "" then null else $estagio end), episodio_previo_preservado: $episodio_previo_preservado, divergencia_natureza: $divergencia_natureza, pendencia_arquivo: null, resultado: $resultado}'
 exit 0

@@ -275,6 +275,15 @@ echo "$NOVA" >"$EST/pend.json"
 caso "pendência simples com aviso no stderr separado consome --versao 1 e sai 6" 6 pendencia -- a="$R1" --onda 219 "${RAPIDO[@]}"
 args orq "pend consumir-aviso orq/75#P1 --por espera --tipo resposta --versao 1"
 
+# Achado #538: avulsa alterada (resposta_versao=2, avisada_em nulo): data anterior -> sai 3; data posterior -> sai 6 com --versao 2
+AVULSA_V2_ANT='[{"chave":"orq/181#P1","estado":"respondida","resposta_versao":2,"avisada_em":"","respondida_em":"2020-01-01T00:00:00Z"}]'
+AVULSA_V2_POS='[{"chave":"orq/181#P1","estado":"respondida","resposta_versao":2,"avisada_em":"","respondida_em":"2099-01-01T00:00:00Z"}]'
+limpa; echo working >"$EST/a.st"; echo "$AVULSA_V2_ANT" >"$EST/pend.json"
+caso "achado #538: avulsa v2 com respondida_em anterior à armada não dispara (saída 3)" 3 limite -- a="$R1" --onda 477 --intervalo-s 1 --limite-s 2
+limpa; echo working >"$EST/a.st"; echo "$AVULSA_V2_POS" >"$EST/pend.json"
+caso "achado #538: avulsa v2 com respondida_em posterior à armada dispara 6 com --versao 2" 6 pendencia -- a="$R1" --onda 477 "${RAPIDO[@]}"
+args orq "pend consumir-aviso orq/181#P1 --por espera --tipo resposta --versao 2"
+
 # Lote com pai aberto sem respondida_em: A reservado pelo daemon (exit 4) e B livre (exit 0) -> sinaliza só B=1
 LOTE_AB='[{"chave":"orq/181#P2","estado":"aberta","eh_lote":true,"itens":[{"codigo":"A","resposta_versao":1,"avisada_versao":0},{"codigo":"B","resposta_versao":1,"avisada_versao":0}]}]'
 limpa; echo working >"$EST/a.st"; echo "$LOTE_AB" >"$EST/pend.json"
