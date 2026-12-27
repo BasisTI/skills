@@ -2,11 +2,12 @@
 
 Da MR devolvida ([`ciclo-da-mr.md`](ciclo-da-mr.md)) até ela estar pronta para o merge. A
 revisão é uma rodada própria, feita por **outro agente**, com o `qa-adversarial`: o revisor
-parte da premissa de que a MR tem defeito e procura o caso que prova. O valor dele é não
-carregar a intenção de quem escreveu — por isso nunca é o executor revendo o próprio
-trabalho. Quem mescla é a política do projeto ou do coordenador (a `[autonomia]` da skill
-`orquestrador`): merge humano por padrão, automático só na `develop` e só com as condições no
-head. O revisor nunca mescla.
+executa engenharia adversarial proporcional — estressa a MR contra falhas realistas de
+produção, dados e segurança, exige caso concreto para cada achado e aprova com clareza
+quando o código segura os ataques. O valor dele é não carregar a intenção de quem escreveu —
+por isso nunca é o executor revendo o próprio trabalho. Quem mescla é a política do projeto
+ou do coordenador (a `[autonomia]` da skill `orquestrador`): merge humano por padrão,
+automático só na `develop` e só com as condições no head. O revisor nunca mescla.
 
 Story com a tag `config` não passa por esta revisão
 ([`taiga-mcp.md`](taiga-mcp.md#mudança-de-configuração-tag-config)). Código que já foi mergeado sem esta revisão se revisa numa story com a tag `review`
@@ -38,21 +39,22 @@ do executor. Script de reprodução fica fora da árvore do código.
 
 ### Escopo por rodada
 
-A r1 é a revisão completa; em story crítica, ela ataca o modelo de ameaça do pacote. Da r2 em
-diante a rodada **confirma** as correções no SHA novo e ataca o **delta** — as regressões que
-a correção pode ter trazido. Achado novo fora do delta só bloqueia com ocorrência real
-(abaixo); `Menor` nunca abre rodada nova. Pacote de r≥2 não pede "procure quebras novas": na
-TG-22 do `plataforma-iac`, esse pedido na r2 e um modelo de ameaça só declarado na r7
-renderam 9 revisões, cada uma com uma variante mais exótica da mesma máscara.
+A **R1** é a revisão completa (critérios de aceite e, em story crítica, o modelo de ameaça
+do pacote). Da **R2 em diante (somente delta)**, a rodada confirma as correções no SHA novo
+e verifica regressões reais introduzidas pelo diff da correção. Pacote de R≥2 foca
+estritamente no delta; achado novo fora do delta ou sem produtor real no nosso ambiente fica
+em `Menor` (ou limite documentado) e não abre rodada nova.
 
-### Severidade ancorada no ambiente real
+### Severidade ancorada no ambiente real e proporcionalidade
 
-Achado `Bloqueante` ou `Sério` diz em qual projeto, consumidor ou configuração real nossa o
-caso ocorre. Sem ocorrência real — entrada construída, condição que nenhum ambiente nosso
-produz, "não verifiquei produção" — é `Menor`, ou limite documentado no resumo. Na r8 da
-TG-22, o Bloqueante era um codec alternativo que o próprio revisor mediu em 14 de 200.000
-senhas, e nenhum playbook do `infraestrutura` usa codec alternativo; dos Bloqueantes e Sérios
-de rodadas ≥3 em 83 stories, 70% eram desse tipo.
+Achado `Bloqueante` ou `Sério` nomeia o projeto, consumidor ou configuração real nossa onde
+o caso ocorre. Entrada sintética, injeção artificial de falhas sem produtor real ou hipótese
+não verificada fica em `Menor` ou limite documentado no resumo.
+
+**Proporcionalidade e simplicidade:** se mitigar um cenário improvável exige complexidade
+acidental desproporcional (locks aninhados, máquinas de estado paralelas, centenas de linhas
+extras fora do objetivo da story), rebaixe o cenário para `Menor` ou limite documentado e
+aponte o over-engineering como achado `Sério`, recomendando um desenho mais simples.
 
 ## 2. Registrar o resultado na MR
 
@@ -130,15 +132,23 @@ Draft e mescla por conta própria (a !507). Cerca de 8 ocorrências em 7 sessõe
 ## Recorrência e relançamento
 
 **Recorrência se conta por classe**, não pelo caso: outro encoding escapando da mesma máscara
-é a mesma classe. Na **2ª** ocorrência, o pacote de correção pede a classe — o executor
-corrige o mecanismo e lista as variantes testadas
-([`ciclo-da-mr.md`](ciclo-da-mr.md#antes-de-devolver)). Na 3ª, a story é interrompida, com
-registro de bloqueio, e o que sobe para quem pediu é uma **decisão de desenho** (allowlist em
-vez de blocklist, limite aceito), não mais uma rodada no mesmo desenho.
+é a mesma classe.
+
+- **2ª ocorrência técnica:** o pacote de correção pede o tratamento da classe inteira — o
+  executor corrige o mecanismo e lista as variantes testadas
+  ([`ciclo-da-mr.md`](ciclo-da-mr.md#antes-de-devolver)).
+- **3ª ocorrência técnica (ou falta de convergência):** **escalada técnica**, não bloqueio
+  humano. O coordenador troca o executor (modelo/família distinta, preservando a separação
+  entre executor e revisor) para atacar a causa raiz sem empilhar remendos. Defeito técnico
+  recorrente não sobe como "decisão de desenho" para o humano.
+- **Decisão humana real:** só interrompe a story e abre pendência quando a trava for de
+  **produto, escopo, risco de negócio ou autorização explícita** (ex.: fatiar a US, reduzir
+  escopo, aceitar risco real em produção ou persistir sem convergência mesmo após a escalada
+  técnica).
 
 **Antes de relançar o executor**, quem lança confere que a MR continua aberta (o `state`,
 como no passo 1). Mergeada mesmo assim, a correção vai numa rodada nova, com worktree e MR
-novos ([`worktree.md`](worktree.md#retomar)), que é decisão de quem pediu.
+novos ([`worktree.md`](worktree.md#retomar)), mediante confirmação de quem pediu.
 
 As transições seguem a autorização de [`taiga-mcp.md`](taiga-mcp.md#atualizar-o-status).
 
