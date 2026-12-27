@@ -236,6 +236,14 @@ def get_flag(name, default=""):
 def canon_pr(url):
     return re.sub(r"(/pull/[0-9]+)/.*$", r"\1", url.strip())
 
+if args[:1] == ["version"]:
+    print(json.dumps({"versao": "2026.12.26", "api": 25, "api_min": 18}))
+    sys.exit(0)
+
+if args[:2] == ["pend", "avisos-entrega"]:
+    print("[]")
+    sys.exit(0)
+
 if args[:2] == ["us", "pr-aprovar"]:
     pr = canon_pr(get_flag("--pr"))
     sha = get_flag("--sha")
@@ -252,6 +260,7 @@ if args[:2] == ["us", "achado"]:
     sha = get_flag("--sha")
     modelo = get_flag("--modelo")
     variante = get_flag("--variante")
+    natureza = get_flag("--natureza", "decisao_humana")
 
     aprovado_sha = db["aprovacoes"].get(pr)
     if aprovado_sha and sha and sha == aprovado_sha:
@@ -269,24 +278,28 @@ if args[:2] == ["us", "achado"]:
     db_path.write_text(json.dumps(db), encoding="utf-8")
 
     acao = "corrigir_caso"
+    estagio = ""
     if n == 2:
         acao = "corrigir_classe_com_matriz"
     elif n >= 3:
-        acao = "interromper_e_decidir"
+        if natureza == "tecnica":
+            acao = "redesenhar_tecnico"
+            estagio = "redesenho_tecnico"
+        else:
+            acao = "interromper_e_decidir"
+            estagio = "aguardando_decisao"
 
     print(json.dumps({
         "achado": {"rodada": rodada, "ciclo": 1, "pr_url": pr, "classe_causa": classe},
         "avaliacao": {
+            "natureza": natureza,
+            "estagio": estagio,
             "pr_url": pr,
             "ocorrencias_rodadas": n,
             "acao": acao,
             "variantes_anteriores": vars_list,
             "modelos_envolvidos": mods,
             "decisao_unica": {"sequencia": 1, "escalada_codigo": f"esc-orq-144-c1-{classe}-e1"},
-            "opcoes": [
-                {"id": 1, "titulo": "Redesenhar invariante", "descricao": "Redesenhar a regra nos dois caminhos.", "acao": "resolver_episodio", "recomendada": True},
-                {"id": 2, "titulo": "Adiar decisão", "descricao": "Avaliar em outro momento.", "acao": "adiar", "recomendada": False},
-            ],
         },
     }))
     sys.exit(0)
@@ -309,16 +322,17 @@ if [ "$(jq -r '.sinal' <<<"$o1")" = "corrigir_caso" ] \
   && [ "$(jq -r '.sinal' <<<"$o2")" = "corrigir_caso" ] \
   && [ "$(jq -r '.sinal' <<<"$o3")" = "corrigir_classe_com_matriz" ] \
   && [ "$(jq -r '.sinal' <<<"$o4")" = "corrigir_classe_com_matriz" ] \
-  && [ "$(jq -r '.sinal' <<<"$o5")" = "interromper_e_decidir" ] \
-  && [ "$(ls -1 "$PEND_DIR"/*.md | wc -l)" -eq 1 ]; then
-  pend_a=$(jq -r '.pendencia_arquivo' <<<"$o5")
-  if grep -q "claude-opus-5-5" "$pend_a" && grep -q "gemini-4-neon-medium" "$pend_a" && grep -q "gpt-6.3-astra" "$pend_a"; then
-    ok "recorrência intercalada A/B/A/B/A com troca de modelo escala A na 3ª e gera pendência única (fixture orq)"
+  && [ "$(jq -r '.sinal' <<<"$o5")" = "redesenhar_tecnico" ] \
+  && [ "$(jq -r '.natureza' <<<"$o5")" = "tecnica" ] \
+  && [ "$(ls -A "$PEND_DIR" | wc -l)" -eq 0 ]; then
+  mods_o5=$(jq -r '.resultado.avaliacao.modelos_envolvidos | join(",")' <<<"$o5")
+  if [[ "$mods_o5" == *"claude-opus-5-5"* ]] && [[ "$mods_o5" == *"gemini-4-neon-medium"* ]] && [[ "$mods_o5" == *"gpt-6.3-astra"* ]]; then
+    ok "recorrência intercalada A/B/A/B/A com troca de modelo escala A na 3ª técnica para redesenhar_tecnico com zero pendências humanas (fixture orq)"
   else
-    fail "pendência gerada não registrou todos os modelos da sequência intercalada"
+    fail "avaliação da 3ª ocorrência não registrou todos os modelos da sequência intercalada: $mods_o5"
   fi
 else
-  fail "sequência intercalada A/B/A/B/A não retornou decisões esperadas"
+  fail "sequência intercalada A/B/A/B/A não retornou decisões esperadas: $o5"
 fi
 
 ap=$("$REGISTRAR" --aprovar-pr --us orq/144 --rodada 7 --pr "$PR_144" --sha a1b2c3d4e5f6789 --modelo gpt-6.3-astra)

@@ -48,7 +48,28 @@ cat >"$BIN/orq" <<'F'
 #!/bin/bash
 echo "$*" >>"$FAKE_EST/orq.args"
 [ -e "$FAKE_EST/orq.trava" ] && sleep 60
+[ -e "$FAKE_EST/orq.stderr" ] && echo "aviso: este orq fala a API v20 e o servidor fala a v25 — rode orq upgrade" >&2
 [ -e "$FAKE_EST/orq.falha" ] && { echo "orq: erro de teste" >&2; exit 1; }
+if [ "$1 $2" = "pend consumir-aviso" ]; then
+  # Permite configurar rc por item (--item <cod>=<ver>) em $FAKE_EST/consumir.<cod>=<ver>.rc
+  item_arg=""
+  prev=""
+  for a in "$@"; do
+    [ "$prev" = "--item" ] && item_arg="$a"
+    prev="$a"
+  done
+  if [ -n "$item_arg" ] && [ -e "$FAKE_EST/consumir.${item_arg}.rc" ]; then
+    rc=$(cat "$FAKE_EST/consumir.${item_arg}.rc")
+    [ "$rc" -ne 0 ] && echo "consumo rc=$rc para $item_arg" >&2
+    exit "$rc"
+  fi
+  if [ -e "$FAKE_EST/consumir.rc" ]; then
+    rc=$(cat "$FAKE_EST/consumir.rc")
+    [ "$rc" -ne 0 ] && echo "consumo falhou rc=$rc" >&2
+    exit "$rc"
+  fi
+  exit 0
+fi
 [ "$1 $2" = "pend list" ] || exit 9
 if [ -e "$FAKE_EST/pend.seq" ]; then
   x=$(head -1 "$FAKE_EST/pend.seq")
@@ -235,6 +256,42 @@ if [[ "$(ultima)" == *"orq: erro de teste"* ]]; then echo "ok   a causa vai na l
 
 limpa; echo working >"$EST/a.st"; echo "texto, não JSON" >"$EST/pend.json"
 caso "orq com saída ilegível" 9 fonte-indisponivel -- a="$R1" --onda 219 "${RAPIDO[@]}"
+
+# --- pendência em lote, resposta parcial, disputa com daemon e stderr (US #158 / #181) ---
+limpa; echo working >"$EST/a.st"; : >"$EST/orq.stderr"
+echo "$NOVA" >"$EST/pend.json"
+caso "pendência simples com aviso no stderr separado consome --versao 1 e sai 6" 6 pendencia -- a="$R1" --onda 219 "${RAPIDO[@]}"
+args orq "pend consumir-aviso orq/75#P1 --por espera --tipo resposta --versao 1"
+
+# Lote com pai aberto sem respondida_em: A reservado pelo daemon (exit 4) e B livre (exit 0) -> sinaliza só B=1
+LOTE_AB='[{"chave":"orq/181#P2","estado":"aberta","eh_lote":true,"itens":[{"codigo":"A","resposta_versao":1,"avisada_versao":0},{"codigo":"B","resposta_versao":1,"avisada_versao":0}]}]'
+limpa; echo working >"$EST/a.st"; echo "$LOTE_AB" >"$EST/pend.json"
+echo 4 >"$EST/consumir.A=1.rc"
+echo 0 >"$EST/consumir.B=1.rc"
+caso "lote parcial (pai aberto sem data): A reservado (rc 4) e B livre (rc 0) -> sinaliza só B=1" 6 pendencia -- a="$R1" --onda 477 "${RAPIDO[@]}"
+if [[ "$(ultima)" == *"orq/181#P2(B=1)"* ]] && [[ "$(ultima)" != *"A=1"* ]]; then
+  echo "ok   detalhe lista apenas o item B=1 consumido"
+else
+  ERRO "esperava apenas B=1 no detalhe: $(ultima)"
+fi
+args orq "pend consumir-aviso orq/181#P2 --por espera --tipo resposta --item A=1"
+args orq "pend consumir-aviso orq/181#P2 --por espera --tipo resposta --item B=1"
+
+# B alterado para v2 (avisada_versao=1, resposta_versao=2) -> sinaliza só B=2
+LOTE_BV2='[{"chave":"orq/181#P2","estado":"aberta","eh_lote":true,"itens":[{"codigo":"A","resposta_versao":1,"avisada_versao":1},{"codigo":"B","resposta_versao":2,"avisada_versao":1}]}]'
+limpa; echo working >"$EST/a.st"; echo "$LOTE_BV2" >"$EST/pend.json"
+caso "lote parcial: B atualizado para v2 dispara uma vez com B=2" 6 pendencia -- a="$R1" --onda 477 "${RAPIDO[@]}"
+args orq "pend consumir-aviso orq/181#P2 --por espera --tipo resposta --item B=2"
+
+# Disputa perdida (todos os itens rc 4): NÃO conta como indisponibilidade (sai 3 limite, nunca 6 nem 9)
+limpa; echo working >"$EST/a.st"; echo "$LOTE_AB" >"$EST/pend.json"
+echo 4 >"$EST/consumir.rc"
+caso "disputa perdida no consumir-aviso (exit 4) não dispara 6 nem 9" 3 limite -- a="$R1" --onda 477 --intervalo-s 1 --limite-s 6
+
+# Erro operacional persistente no consumir-aviso (exit 1 por 5 voltas) -> sai 9 fonte-indisponivel
+limpa; echo working >"$EST/a.st"; echo "$LOTE_AB" >"$EST/pend.json"
+echo 1 >"$EST/consumir.rc"
+caso "erro operacional persistente no consumir-aviso (5 voltas) -> 9 fonte-indisponivel" 9 fonte-indisponivel -- a="$R1" --onda 477 "${RAPIDO[@]}"
 
 # --- MR --------------------------------------------------------------------
 limpa; echo working >"$EST/a.st"; echo MERGED >"$EST/mr.estado"

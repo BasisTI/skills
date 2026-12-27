@@ -1,30 +1,45 @@
 #!/bin/bash
-# Registra achado de revisão por classe de causa e PR na Central (`orq`) e,
-# na 2ª ocorrência instrui matriz de variantes, na 3ª cria (idempotentemente, sem colisão
-# entre repositórios/PRs/ciclos) uma única pendência de decisão com evidências e alternativas (US #145).
+# Registra achado de revisão por classe de causa e PR na Central (`orq`) diferenciando
+# recorrência técnica (`--natureza tecnica`, padrão) de decisão humana (`--natureza decisao_humana`).
 #
-# Também suporta aprovação de PR no SHA (`--aprovar-pr`) para impedir reabertura
-# com SHA inalterado.
+# - 1ª ocorrência: `corrigir_caso`
+# - 2ª ocorrência: `corrigir_classe_com_matriz` (ampliar contrato-comportamento.md)
+# - 3ª ocorrência técnica: `redesenhar_tecnico` (zero pendência humana; redesenho conjunto por PR/ciclo)
+# - Persistência pós-redesenho: `escalar_tecnico` (análise independente ou troca autorizada preservando famílias)
+# - Persistência pós-intervenção ou sem alternativa: `bloquear_impedimento` (saída limitada terminal)
+# - Episódio humano/legado já aberto que prevalece sobre entrada técnica: preserva a decisão/veto
+#   sem rotular CLI incompatível nem auditar/reconciliar automaticamente (`episodio_previo_preservado: true`)
+# - Decisão humana real: fechamento único da rodada com `--fechar-lote-decisao`, validando destino
+#   completo (raiz, projeto, ref, titular e ciclo) antes de publicar, canonizando slug e conteúdo,
+#   e comprovando importação estruturada (`registrada|ja_registrada`, chave do destino e sem divergência).
+# - Aprovação de PR no SHA (`--aprovar-pr`) impede reabertura com SHA inalterado (saída 3).
 #
 # Uso:
-#   registrar-recorrencia.sh --us <ref> --rodada <n> --pr <url> --classe <slug>
+#   registrar-recorrencia.sh --us <projeto/ref> --rodada <n> --pr <url> --classe <slug>
 #                            --severidade bloqueante|serio|menor --variante <texto>
-#                            [--sha <sha>] [--modelo <id>] [--esforco <e>]
-#                            [--regressao] [--falso-aceite] [--evidencia <texto>]
-#                            [--pendencias-dir <dir>] [--autor <nome>]
-#   registrar-recorrencia.sh --aprovar-pr --us <ref> --rodada <n> --pr <url> --sha <sha> [--modelo <id>]
+#                            [--natureza tecnica|decisao_humana] [--justificativa <texto>]
+#                            [--decisao-humana] [--ciclo <n>] [--sha <sha>] [--modelo <id>]
+#                            [--esforco <e>] [--familia <fam>] [--regressao] [--falso-aceite]
+#                            [--evidencia <texto>] [--coord <nome>]
+#   registrar-recorrencia.sh --fechar-lote-decisao --us <projeto/ref> --ciclo <n> --rodada <n>
+#                            --pr <url> --itens-json <arq.json> --pendencias-dir <dir>
+#                            [--autor <nome>] [--coord <nome>]
+#   registrar-recorrencia.sh --aprovar-pr --us <ref> --rodada <n> --pr <url> --sha <sha>
+#                            [--ciclo <n>] [--modelo <id>] [--coord <nome>]
 #
-# Saída: objeto JSON numa linha.
 # Códigos de saída:
-#   0  registrado (corrigir_caso, corrigir_classe_com_matriz, interromper_e_decidir, decisao_resolvida ou pr_aprovada)
+#   0  registrado / lote fechado / pr_aprovada / replay_ignorado
 #   3  PR já aprovada no mesmo SHA (reabertura recusada)
-#   2  uso / ambiente
-#   1  erro da Central
+#   4  `orq` incompatível com fluxo v16+ (parada orientada para atualização, sem gerar perguntas antigas)
+#   2  uso / ambiente / destino incompatível antes da publicação
+#   1  erro da Central, conflito de classificação, lote divergente ou importação incerta
 
 set -euo pipefail
 
 APROVAR_PR=0
+FECHAR_LOTE=0
 US=""
+CICLO=""
 RODADA=""
 PR_URL=""
 CLASSE=""
@@ -33,11 +48,25 @@ VARIANTE=""
 SHA=""
 MODELO=""
 ESFORCO=""
+FAMILIA=""
 REGRESSAO=0
 FALSO_ACEITE=0
 EVIDENCIA=""
+NATUREZA="tecnica"
+NATUREZA_SET=0
+JUSTIFICATIVA=""
+DECISAO_IMEDIATA=0
 PENDENCIAS_DIR=""
 AUTOR="coordenador"
+ITENS_JSON=""
+COORD=""
+
+TMP_WORK=$(mktemp -d "${TMPDIR:-/tmp}/registrar-recorrencia.XXXXXX")
+trap 'rm -rf "$TMP_WORK"' EXIT
+
+novo_tmp() {
+  mktemp "$TMP_WORK/tmp.XXXXXX"
+}
 
 emitir() {
   jq -cn "$@"
@@ -48,10 +77,261 @@ uso() {
   exit 2
 }
 
+coord_args() {
+  if [ -n "$COORD" ]; then
+    printf '%s\n' "--coord" "$COORD"
+  fi
+}
+
+# Canoniza URL de PR/MR espelhando orq internal/refs/refs.go (ParseMR + IdentidadePR):
+# esquema https, host em minúsculas sem ponto final nem porta padrão (443/80), caminho em
+# minúsculas preservando host e subgrupos, IID decimal sem zeros à esquerda e sem subpáginas/query.
+canonizar_pr_url() {
+  local raw="$1"
+  jq -rn --arg raw "$raw" '
+    ($raw | gsub("^\\s+|\\s+$"; "")) as $s |
+    if ($s | test("^https?://")) | not then error("esquema invalido") else . end |
+    ($s | sub("^https?://"; "")) as $sem_esq |
+    ($sem_esq | split("?")[0] | split("#")[0]) as $sem_q |
+    ($sem_q | split("/")) as $partes |
+    ($partes[0] // "") as $autoridade |
+    if ($autoridade == "" or ($autoridade | contains("@"))) then error("autoridade invalida") else . end |
+    (
+      if ($autoridade | startswith("[")) then
+        if ($autoridade | test("^\\[[^\\]]+\\](:[0-9]+)?$")) | not then error("ipv6 invalido") else . end |
+        ($autoridade | capture("^\\[(?<h>[^\\]]+)\\](:(?<p>[0-9]+))?$")) |
+        {h: (.h | ascii_downcase | sub("\\.+$"; "")), p: (.p // ""), ipv6: true}
+      else
+        if ($autoridade | test("^[^:]+(:[0-9]+)?$")) | not then error("host invalido") else . end |
+        ($autoridade | capture("^(?<h>[^:]+)(:(?<p>[0-9]+))?$")) |
+        {h: (.h | ascii_downcase | sub("\\.+$"; "")), p: (.p // ""), ipv6: false}
+      end
+    ) as $hp |
+    if $hp.h == "" then error("host vazio") else . end |
+    ($hp.p | sub("^0+"; "")) as $porta |
+    ((if $hp.ipv6 then "[\($hp.h)]" else $hp.h end) +
+     (if ($porta != "" and $porta != "443" and $porta != "80") then ":\($porta)" else "" end)) as $host |
+    (($partes[1:] // []) | map(select(length > 0))) as $segs |
+    (
+      [range(0; ($segs | length) - 1) | select($segs[.] == "-" and $segs[. + 1] == "merge_requests")] | first
+    ) as $idx_gl |
+    (
+      if $idx_gl != null then
+        {path: $segs[0:$idx_gl], tail: $segs[($idx_gl + 2):], github: false}
+      elif ($segs | length) >= 4 and $segs[2] == "pull" then
+        {path: $segs[0:2], tail: $segs[3:], github: true}
+      else
+        error("formato de PR/MR invalido")
+      end
+    ) as $m |
+    if (($m.path | length) == 0 or ($m.tail | length) == 0) then error("caminho incompleto") else . end |
+    if ($m.path | any(. == "" or . == "." or . == ".." or . == "-")) then error("segmento invalido") else . end |
+    ($m.tail[0]) as $iid_raw |
+    if ($iid_raw | test("^[0-9]+$")) | not then error("iid invalido") else . end |
+    ($iid_raw | sub("^0+"; "")) as $iid_str |
+    if $iid_str == "" then error("iid zero") else . end |
+    ($m.path | map(ascii_downcase) | join("/")) as $pp |
+    ($m.path[-1] | ascii_downcase | gsub("[^a-z0-9_-]"; "-")) as $repo |
+    (if $m.github then "https://\($host)/\($pp)/pull/\($iid_str)" else "https://\($host)/\($pp)/-/merge_requests/\($iid_str)" end) as $url |
+    {url: $url, repo: $repo, pr_num: $iid_str, projeto_path: $pp}
+  ' 2>/dev/null
+}
+
+# Sonda positiva e fail-closed de capacidade ponta a ponta (CLI >= 16 + servidor compatível alcançável)
+# antes de gravar achado ou publicar lote, separando stdout de stderr.
+conferir_capacidade_v16() {
+  local v_err v_out v_api p_err p_out p_junto p_rc=0
+  local cargs=()
+  [ -n "$COORD" ] && cargs+=(--coord "$COORD")
+
+  v_err=$(novo_tmp)
+  if ! v_out=$(orq version --output json 2>"$v_err"); then
+    jq -cn --arg sinal central_indisponivel --arg erro "$(cat "$v_err" 2>/dev/null || true)" \
+      '{sinal: $sinal, acao_requerida: "não foi possível consultar a versão da CLI orq; verifique a instalação antes de continuar", erro: $erro}'
+    exit 1
+  fi
+  v_api=$(jq -r '.api // 0' <<<"$v_out" 2>/dev/null || echo 0)
+  if ! [[ "$v_api" =~ ^[0-9]+$ ]] || [ "$v_api" -lt 16 ]; then
+    jq -cn --arg sinal orq_desatualizado --argjson api "${v_api:-0}" \
+      '{sinal: $sinal, api: $api, acao_requerida: "atualize o servidor e a CLI do orq para API v16+ (orq upgrade) antes de usar o fluxo consolidado"}'
+    exit 4
+  fi
+
+  p_err=$(novo_tmp)
+  p_out=$(orq pend avisos-entrega "${cargs[@]}" --output json 2>"$p_err") || p_rc=$?
+  p_junto="${p_out}$(cat "$p_err" 2>/dev/null || true)"
+  if [ "$p_rc" -ne 0 ]; then
+    if grep -qE "servidor_desatualizado|cliente_desatualizado|operacao_incompativel_versao|metodo_desconhecido|unknown command" <<<"$p_junto"; then
+      jq -cn --arg sinal orq_desatualizado --arg erro "$p_junto" \
+        '{sinal: $sinal, acao_requerida: "atualize o servidor e a CLI do orq para versão compatível (orq upgrade) antes de usar o fluxo consolidado", erro: $erro}'
+      exit 4
+    fi
+    jq -cn --arg sinal central_indisponivel --arg erro "$p_junto" \
+      '{sinal: $sinal, acao_requerida: "verifique a conectividade e saúde do orq servidor antes de publicar ou registrar na Central", erro: $erro}'
+    exit 1
+  fi
+  if ! jq -e 'type == "array"' <<<"$p_out" >/dev/null 2>&1; then
+    jq -cn --arg sinal central_indisponivel --arg erro "$p_junto" \
+      '{sinal: $sinal, acao_requerida: "resposta inesperada da Central ao conferir capacidade v16+", erro: $erro}'
+    exit 1
+  fi
+}
+
+# Resolve caminho físico de um diretório mesmo quando os últimos segmentos ainda não existem,
+# garantindo ausência de ".." e symlinks escapando da raiz.
+resolver_dir_seguro() {
+  local p="$1"
+  [[ "$p" = /* ]] || return 1
+  case "/$p/" in
+    *"/.."/*|*"/."/*) return 1 ;;
+  esac
+  local cur="$p"
+  local suf=""
+  while [ ! -d "$cur" ] && [ "$cur" != "/" ]; do
+    local base
+    base=$(basename "$cur")
+    if [ -L "$cur" ]; then
+      return 1
+    fi
+    suf="/${base}${suf}"
+    cur=$(dirname "$cur")
+  done
+  [ -d "$cur" ] || return 1
+  local phys
+  phys=$(cd "$cur" && pwd -P) || return 1
+  if [ "$phys" = "/" ]; then
+    printf '%s' "${suf:-/}"
+  else
+    printf '%s%s' "$phys" "$suf"
+  fi
+}
+
+# Valida destino completo do lote (raiz, projeto, ref, titular e ciclo) ANTES de criar qualquer arquivo.
+DEST_RAIZ=""
+DEST_PEND_DIR=""
+US_PROJETO=""
+US_REF=""
+validar_destino_lote() {
+  local pr_canonica="$1"
+  if [[ "$US" =~ ^([a-zA-Z0-9][a-zA-Z0-9._-]*)/([1-9][0-9]*)$ ]]; then
+    US_PROJETO="${BASH_REMATCH[1]}"
+    US_REF="${BASH_REMATCH[2]}"
+  else
+    emitir --arg sinal destino_incompativel \
+      --arg erro "--fechar-lote-decisao exige --us no formato <projeto>/<ref> (recebido: $US)" \
+      '{sinal: $sinal, erro: $erro}'
+    exit 2
+  fi
+
+  local dir_limpo="${PENDENCIAS_DIR%/}"
+  if ! DEST_PEND_DIR=$(resolver_dir_seguro "$dir_limpo"); then
+    emitir --arg sinal destino_incompativel \
+      --arg erro "caminho de --pendencias-dir inválido, relativo ou com symlink/.. não permitido: $PENDENCIAS_DIR" \
+      '{sinal: $sinal, erro: $erro}'
+    exit 2
+  fi
+
+  local dir_proj="" dir_ref=""
+  if [[ "$DEST_PEND_DIR" =~ ^(.+)/([^/]+)/TG-([1-9][0-9]*)/pendencias$ ]]; then
+    DEST_RAIZ="${BASH_REMATCH[1]}"
+    dir_proj="${BASH_REMATCH[2]}"
+    dir_ref="${BASH_REMATCH[3]}"
+  elif [[ "$DEST_PEND_DIR" =~ ^(.+)/([^/]+)/TG-([1-9][0-9]*)/([^/.][^/]*)/([^/.][^/]*)/pendencias$ ]]; then
+    DEST_RAIZ="${BASH_REMATCH[1]}"
+    dir_proj="${BASH_REMATCH[2]}"
+    dir_ref="${BASH_REMATCH[3]}"
+  else
+    emitir --arg sinal destino_incompativel \
+      --arg erro "--pendencias-dir fora do padrão <raiz>/<projeto>/TG-<ref>[/<papel>/<rodada>]/pendencias: $DEST_PEND_DIR" \
+      '{sinal: $sinal, erro: $erro}'
+    exit 2
+  fi
+
+  if [ "$dir_proj" != "$US_PROJETO" ] || [ "$dir_ref" != "$US_REF" ]; then
+    emitir --arg sinal destino_incompativel \
+      --arg erro "destino divergente: --us aponta para ${US_PROJETO}/${US_REF}, mas --pendencias-dir pertence a ${dir_proj}/${dir_ref}" \
+      '{sinal: $sinal, erro: $erro}'
+    exit 2
+  fi
+
+  if [ -n "${ORQ_TRABALHO_DIR:-}" ]; then
+    local raiz_env
+    if ! raiz_env=$(resolver_dir_seguro "${ORQ_TRABALHO_DIR%/}"); then
+      emitir --arg sinal destino_incompativel \
+        --arg erro "ORQ_TRABALHO_DIR inválido: $ORQ_TRABALHO_DIR" \
+        '{sinal: $sinal, erro: $erro}'
+      exit 2
+    fi
+    if [ "$DEST_RAIZ" != "$raiz_env" ]; then
+      emitir --arg sinal destino_incompativel \
+        --arg erro "destino fora de ORQ_TRABALHO_DIR ($raiz_env): $DEST_PEND_DIR" \
+        '{sinal: $sinal, erro: $erro}'
+      exit 2
+    fi
+  fi
+
+  # Conferência positiva na Central (titular/dono, US existente, ciclo e consistência de vínculos)
+  local cargs=()
+  [ -n "$COORD" ] && cargs+=(--coord "$COORD")
+  local r_err r_out r_rc=0
+  r_err=$(novo_tmp)
+  r_out=$(orq us recorrencia "$US" --ciclo "$CICLO" "${cargs[@]}" --output json 2>"$r_err") || r_rc=$?
+  local r_junto="${r_out}$(cat "$r_err" 2>/dev/null || true)"
+  if [ "$r_rc" -ne 0 ]; then
+    local r_cod
+    r_cod=$(jq -r '.error.code // ""' <<<"$r_out" 2>/dev/null || true)
+    if grep -qE "servidor_desatualizado|cliente_desatualizado|operacao_incompativel_versao|metodo_desconhecido|unknown command" <<<"$r_junto"; then
+      jq -cn --arg sinal orq_desatualizado --arg erro "$r_junto" \
+        '{sinal: $sinal, acao_requerida: "atualize o servidor e a CLI do orq para versão compatível (orq upgrade)", erro: $erro}'
+      exit 4
+    fi
+    case "$r_cod" in
+      nao_encontrado|coordenador_divergente|onda_encerrada|ciclo_divergente|escopo_divergente|uso)
+        jq -cn --arg sinal destino_incompativel --arg erro "$r_junto" \
+          '{sinal: $sinal, erro: $erro}'
+        exit 2
+        ;;
+      *)
+        jq -cn --arg sinal central_indisponivel --arg erro "$r_junto" \
+          '{sinal: $sinal, erro: $erro}'
+        exit 1
+        ;;
+    esac
+  fi
+  if ! jq -e 'type == "object"' <<<"$r_out" >/dev/null 2>&1; then
+    jq -cn --arg sinal central_indisponivel --arg erro "$r_junto" \
+      '{sinal: $sinal, erro: $erro}'
+    exit 1
+  fi
+  # Se a Central devolveu decisões, verifica que nenhum escalada_codigo informado conflita com
+  # outro ciclo, outra PR, outra classe ou natureza não-humana.
+  local conflito_vinc
+  conflito_vinc=$(jq -r --arg pr "$pr_canonica" --argjson ciclo "$CICLO" --slurpfile itens "$ITENS_JSON" '
+    (.decisoes // []) as $decs |
+    [ ($itens[0] // [])[] | select((.escalada_codigo // "") != "") | . as $it |
+      ($decs[] | select(.escalada_codigo == $it.escalada_codigo)) as $d |
+      select(
+        ($d.ciclo != null and $d.ciclo != $ciclo) or
+        ($d.pr_url != null and ($d.pr_url | ascii_downcase) != $pr) or
+        ($d.classe_causa != null and $d.classe_causa != $it.classe_causa) or
+        ($d.natureza != null and $d.natureza != "decisao_humana")
+      ) |
+      "escalada \($it.escalada_codigo) diverge do episódio na Central (ciclo=\($d.ciclo), pr=\($d.pr_url), classe=\($d.classe_causa), natureza=\($d.natureza))"
+    ] | first // ""
+  ' <<<"$r_out" 2>/dev/null || true)
+  if [ -n "$conflito_vinc" ]; then
+    jq -cn --arg sinal destino_incompativel --arg erro "$conflito_vinc" \
+      '{sinal: $sinal, erro: $erro}'
+    exit 2
+  fi
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --aprovar-pr) APROVAR_PR=1; shift ;;
+    --fechar-lote-decisao) FECHAR_LOTE=1; shift ;;
     --us) US="${2:-}"; shift 2 ;;
+    --ciclo) CICLO="${2:-}"; shift 2 ;;
     --rodada) RODADA="${2:-}"; shift 2 ;;
     --pr) PR_URL="${2:-}"; shift 2 ;;
     --classe) CLASSE="${2:-}"; shift 2 ;;
@@ -60,11 +340,17 @@ while [ $# -gt 0 ]; do
     --sha) SHA="${2:-}"; shift 2 ;;
     --modelo) MODELO="${2:-}"; shift 2 ;;
     --esforco) ESFORCO="${2:-}"; shift 2 ;;
+    --familia) FAMILIA="${2:-}"; shift 2 ;;
     --regressao) REGRESSAO=1; shift ;;
     --falso-aceite) FALSO_ACEITE=1; shift ;;
     --evidencia) EVIDENCIA="${2:-}"; shift 2 ;;
+    --natureza) NATUREZA="${2:-}"; NATUREZA_SET=1; shift 2 ;;
+    --justificativa) JUSTIFICATIVA="${2:-}"; shift 2 ;;
+    --decisao-humana) DECISAO_IMEDIATA=1; shift ;;
+    --itens-json) ITENS_JSON="${2:-}"; shift 2 ;;
     --pendencias-dir) PENDENCIAS_DIR="${2:-}"; shift 2 ;;
     --autor) AUTOR="${2:-coordenador}"; shift 2 ;;
+    --coord) COORD="${2:-}"; shift 2 ;;
     -h|--help)
       awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"
       exit 0 ;;
@@ -72,19 +358,32 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-for cmd in jq orq; do
+for cmd in jq orq sha256sum; do
   command -v "$cmd" >/dev/null 2>&1 || uso "falta $cmd no PATH"
 done
 
 [ -n "$US" ] || uso "falta --us"
 [[ "$RODADA" =~ ^[0-9]+$ ]] && [ "$RODADA" -ge 1 ] || uso "--rodada deve ser inteiro >= 1"
 [ -n "$PR_URL" ] || uso "falta --pr"
+if [ -n "$CICLO" ] && { ! [[ "$CICLO" =~ ^[0-9]+$ ]] || [ "$CICLO" -lt 1 ]; }; then
+  uso "--ciclo deve ser inteiro >= 1"
+fi
+
+if ! pr_info=$(canonizar_pr_url "$PR_URL"); then
+  uso "URL de PR/MR inválida: $PR_URL"
+fi
+PR_CANONICA=$(jq -r '.url' <<<"$pr_info")
+PR_REPO=$(jq -r '.repo' <<<"$pr_info")
+PR_NUM=$(jq -r '.pr_num' <<<"$pr_info")
 
 if [ "$APROVAR_PR" -eq 1 ]; then
   [ -n "$SHA" ] || uso "--aprovar-pr exige --sha"
-  args=(us pr-aprovar "$US" --rodada "$RODADA" --pr "$PR_URL" --sha "$SHA" --output json)
+  args=(us pr-aprovar "$US" --rodada "$RODADA" --pr "$PR_CANONICA" --sha "$SHA" --output json)
+  [ -n "$CICLO" ] && args+=(--ciclo "$CICLO")
   [ -n "$MODELO" ] && args+=(--modelo "$MODELO")
-  if out=$(orq "${args[@]}" 2>&1); then
+  [ -n "$COORD" ] && args+=(--coord "$COORD")
+  errf=$(novo_tmp)
+  if out=$(orq "${args[@]}" 2>"$errf"); then
     vigente=$(jq -r '.vigente // false' <<<"$out" 2>/dev/null || echo "false")
     replay=$(jq -r '.replay_ignorado // false' <<<"$out" 2>/dev/null || echo "false")
     if [ "$replay" = "true" ] || [ "$vigente" != "true" ]; then
@@ -98,119 +397,280 @@ if [ "$APROVAR_PR" -eq 1 ]; then
       '{sinal: $sinal, vigente: $vigente, resultado: $resultado}'
     exit 0
   else
-    jq -cn --arg sinal erro --arg erro "$out" '{sinal: $sinal, erro: $erro}'
+    err_txt=$(cat "$errf" 2>/dev/null || true)
+    jq -cn --arg sinal erro --arg erro "${out:-$err_txt}" '{sinal: $sinal, erro: $erro}'
     exit 1
   fi
 fi
 
+# Sonda positiva fail-closed de capacidade v16+ antes de qualquer escrita ou publicação de lote.
+conferir_capacidade_v16
+
+# Fechamento único de rodada para decisões humanas genuínas.
+if [ "$FECHAR_LOTE" -eq 1 ]; then
+  [ -n "$PENDENCIAS_DIR" ] || uso "--fechar-lote-decisao exige --pendencias-dir"
+  [ -n "$ITENS_JSON" ] && [ -f "$ITENS_JSON" ] || uso "--fechar-lote-decisao exige --itens-json com arquivo JSON válido"
+  [[ "$CICLO" =~ ^[0-9]+$ ]] && [ "$CICLO" -ge 1 ] || uso "--fechar-lote-decisao exige --ciclo explícito (>= 1)"
+  qtd_itens=$(jq -r 'if type == "array" then length else 0 end' "$ITENS_JSON" 2>/dev/null || echo 0)
+  [ "$qtd_itens" -ge 1 ] || uso "--itens-json precisa conter ao menos 1 item"
+
+  if ! jq -e 'all(.[]; (.codigo|type=="string" and length>0) and (.titulo|type=="string" and length>0) and (.efeito|type=="string" and length>0) and (.recomendacao|type=="string" and length>0) and ((.opcoes|type=="array") and (.opcoes|length)>=2))' "$ITENS_JSON" >/dev/null 2>&1; then
+    uso "--itens-json incompleto: cada item precisa de codigo, titulo, efeito, recomendacao e ao menos 2 opcoes"
+  fi
+  if ! jq -e 'all(.[]; ((.escalada_codigo // "") == "") or ((.classe_causa // "") != ""))' "$ITENS_JSON" >/dev/null 2>&1; then
+    uso "--itens-json inválido: todo item com escalada_codigo precisa informar classe_causa correspondente"
+  fi
+
+  # Valida destino completo (raiz, projeto, ref, titular e ciclo) ANTES de tocar o diretório de pendências!
+  validar_destino_lote "$PR_CANONICA"
+
+  mkdir -p "$DEST_PEND_DIR"
+  hash6=$(printf '%s|%s|%s' "$PR_CANONICA" "$CICLO" "$RODADA" | sha256sum | cut -c1-6)
+  base_slug=$(printf 'lote-%s-pr%s-c%s-r%s' "$PR_REPO" "$PR_NUM" "$CICLO" "$RODADA" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_-' '-' | sed -E 's/-+/-/g; s/^-//; s/-$//' | cut -c1-52 | sed 's/-$//')
+  slug="${base_slug}-${hash6}"
+  pend_arquivo="${DEST_PEND_DIR}/${slug}.md"
+
+  itens_yaml=$(jq -r 'sort_by(.codigo) | map(
+    "  - codigo: " + .codigo + "\n" +
+    "    titulo: " + (.titulo | tojson) + "\n" +
+    (if (.classe_causa // "") != "" then "    classe_causa: " + .classe_causa + "\n" else "" end) +
+    (if (.escalada_codigo // "") != "" then "    escalada_codigo: " + .escalada_codigo + "\n" else "" end) +
+    "    efeito: " + (.efeito | tojson) + "\n" +
+    "    recomendacao: " + (.recomendacao | tojson) + "\n" +
+    "    opcoes:\n" +
+    (.opcoes | map(
+      "      - id: \(.id)\n        titulo: \(.titulo | tojson)\n        descricao: \(.descricao | tojson)\n        recomendada: \(.recomendada // false)\n        acao: \(.acao // "")"
+    ) | join("\n"))
+  ) | join("\n")' "$ITENS_JSON")
+  itens_md=$(jq -r 'sort_by(.codigo) | map(
+    "- **[" + .codigo + "] " + .titulo + "**\n  - Efeito: " + .efeito + "\n  - Recomendação: " + .recomendacao
+  ) | join("\n")' "$ITENS_JSON")
+
+  tmp=$(mktemp "${DEST_PEND_DIR}/.${slug}.XXXXXX.tmp")
+  {
+    printf -- '---\n'
+    printf 'tipo: decisao\n'
+    printf 'titulo: Decisões consolidadas da PR %s#%s (ciclo %s, rodada %s, %s itens)\n' "$PR_REPO" "$PR_NUM" "$CICLO" "$RODADA" "$qtd_itens"
+    printf 'autor: %s\n' "$AUTOR"
+    printf 'lote:\n'
+    printf '  pr_url: %s\n' "$PR_CANONICA"
+    printf '  ciclo: %s\n' "$CICLO"
+    printf '  rodada: %s\n' "$RODADA"
+    printf 'itens:\n'
+    printf '%s\n' "$itens_yaml"
+    printf -- '---\n'
+    printf '## Contexto\n'
+    printf 'Consolidação única de %s decisão(ões) humana(s) da PR %s (US %s, ciclo %s, rodada %s).\n\n' "$qtd_itens" "$PR_CANONICA" "$US" "$CICLO" "$RODADA"
+    printf '%s\n\n' "$itens_md"
+    printf '## Pergunta\n'
+    printf 'Escolha a opção para cada item listado acima. Itens com escolhas distintas podem ser respondidos individualmente; itens sem resposta permanecem bloqueados.\n\n'
+    printf '## Recomendação\n'
+    printf 'Seguir a opção marcada como recomendada em cada item, salvo escolha específica distinta.\n\n'
+    printf '## O que fica bloqueado\n'
+    printf 'Apenas as decisões pendentes desta PR (%s) no ciclo %s, rodada %s. Demais PRs e itens já decididos permanecem preservados.\n\n' "$PR_CANONICA" "$CICLO" "$RODADA"
+    printf '## Evidências\n'
+    printf -- '- PR: %s\n- Ciclo: %s | Rodada: %s\n- Itens consolidados: %s\n' "$PR_CANONICA" "$CICLO" "$RODADA" "$qtd_itens"
+  } >"$tmp"
+
+  arquivo_criado_agora=0
+  replay_bool=false
+  if ln "$tmp" "$pend_arquivo" 2>/dev/null; then
+    rm -f "$tmp"
+    arquivo_criado_agora=1
+  else
+    if [ -f "$pend_arquivo" ] && cmp -s "$tmp" "$pend_arquivo"; then
+      rm -f "$tmp"
+      replay_bool=true
+    else
+      rm -f "$tmp"
+      jq -cn --arg sinal lote_divergente --arg pendencia_arquivo "$pend_arquivo" \
+        --arg erro "já existe fechamento de lote em $pend_arquivo com conteúdo divergente; reconcilie explicitamente antes de republicar" \
+        '{sinal: $sinal, pendencia_arquivo: $pendencia_arquivo, erro: $erro}'
+      exit 1
+    fi
+  fi
+
+  if [ ! -f "$pend_arquivo" ] || [ ! -s "$pend_arquivo" ]; then
+    jq -cn --arg sinal erro --arg erro "falha ao publicar lote consolidado em $pend_arquivo" '{sinal: $sinal, erro: $erro}'
+    exit 1
+  fi
+
+  # Comprova positivamente a importação na Central (inclusive em replay após timeout anterior).
+  imp_err=$(novo_tmp)
+  imp_rc=0
+  imp_args=(pend importar "$pend_arquivo" --output json)
+  [ -n "$COORD" ] && imp_args+=(--coord "$COORD")
+  if [ -z "${ORQ_TRABALHO_DIR:-}" ]; then
+    imp_out=$(ORQ_TRABALHO_DIR="$DEST_RAIZ" orq "${imp_args[@]}" 2>"$imp_err") || imp_rc=$?
+  else
+    imp_out=$(orq "${imp_args[@]}" 2>"$imp_err") || imp_rc=$?
+  fi
+  imp_junto="${imp_out}$(cat "$imp_err" 2>/dev/null || true)"
+
+  if [ "$imp_rc" -ne 0 ]; then
+    imp_cod=$(jq -r '.error.code // ""' <<<"$imp_out" 2>/dev/null || true)
+    case "$imp_cod" in
+      pendencia_invalida|escopo_divergente|lote_divergente|vinculo_duplicado|episodio_nao_elegivel|uso|symlink_fora_da_raiz)
+        # Remove somente arquivo criado nesta chamada quando há recusa determinística comprovada.
+        if [ "$arquivo_criado_agora" -eq 1 ]; then
+          rm -f "$pend_arquivo" "${pend_arquivo%.md}.erro.txt"
+        fi
+        jq -cn --arg sinal erro_importacao_lote --arg pendencia_arquivo "$pend_arquivo" --arg erro "$imp_junto" \
+          '{sinal: $sinal, pendencia_arquivo: $pendencia_arquivo, erro: $erro}'
+        exit 1
+        ;;
+      *)
+        # Desfecho incerto (timeout, perda de rede, erro não estruturado): preserva arquivo.
+        jq -cn --arg sinal importacao_incerta --arg pendencia_arquivo "$pend_arquivo" --arg erro "$imp_junto" \
+          '{sinal: $sinal, pendencia_arquivo: $pendencia_arquivo, erro: $erro}'
+        exit 1
+        ;;
+    esac
+  fi
+
+  # Valida retorno estruturado: exige JSON válido, estado registrada|ja_registrada, chave do destino
+  # e ausência de divergência (.alterado ou .conteudo_divergente).
+  if ! jq -e 'type == "object"' <<<"$imp_out" >/dev/null 2>&1; then
+    jq -cn --arg sinal importacao_incerta --arg pendencia_arquivo "$pend_arquivo" \
+      --arg erro "orq pend importar retornou saída 0 sem JSON estruturado: $imp_junto" \
+      '{sinal: $sinal, pendencia_arquivo: $pendencia_arquivo, erro: $erro}'
+    exit 1
+  fi
+  imp_alt=$(jq -r '(.alterado // false) or (.conteudo_divergente // false)' <<<"$imp_out" 2>/dev/null || echo "false")
+  imp_est=$(jq -r '.estado // ""' <<<"$imp_out" 2>/dev/null || true)
+  imp_chave=$(jq -r '.chave // ""' <<<"$imp_out" 2>/dev/null || true)
+  if [ "$imp_alt" = "true" ]; then
+    jq -cn --arg sinal lote_divergente --arg pendencia_arquivo "$pend_arquivo" --arg chave "$imp_chave" \
+      --arg erro "a Central já possui registro deste lote com conteúdo divergente do arquivo atual; reconcilie antes de republicar" \
+      '{sinal: $sinal, chave: (if $chave == "" then null else $chave end), pendencia_arquivo: $pendencia_arquivo, erro: $erro}'
+    exit 1
+  fi
+  if [ "$imp_est" != "registrada" ] && [ "$imp_est" != "ja_registrada" ]; then
+    jq -cn --arg sinal importacao_incerta --arg pendencia_arquivo "$pend_arquivo" \
+      --arg erro "estado inesperado no retorno de orq pend importar: '${imp_est:-vazio}'" \
+      '{sinal: $sinal, pendencia_arquivo: $pendencia_arquivo, erro: $erro}'
+    exit 1
+  fi
+  chave_esperada_prefixo="${US_PROJETO}/${US_REF}#P"
+  if [[ "$imp_chave" != "${chave_esperada_prefixo}"* ]] || ! [[ "${imp_chave#${chave_esperada_prefixo}}" =~ ^[1-9][0-9]*$ ]]; then
+    jq -cn --arg sinal importacao_incerta --arg pendencia_arquivo "$pend_arquivo" --arg chave "$imp_chave" \
+      --arg erro "chave retornada pela Central ('$imp_chave') não corresponde ao destino esperado (${US_PROJETO}/${US_REF}#P<n>)" \
+      '{sinal: $sinal, chave: (if $chave == "" then null else $chave end), pendencia_arquivo: $pendencia_arquivo, erro: $erro}'
+    exit 1
+  fi
+  if [ "$imp_est" = "ja_registrada" ]; then
+    replay_bool=true
+  fi
+  jq -cn \
+    --arg sinal lote_decisao_publicado \
+    --arg chave "$imp_chave" \
+    --arg estado "$imp_est" \
+    --arg pr_url "$PR_CANONICA" \
+    --arg pendencia_arquivo "$pend_arquivo" \
+    --argjson itens "$qtd_itens" \
+    --argjson replay "$replay_bool" \
+    '{sinal: $sinal, chave: $chave, estado: $estado, pr_url: $pr_url, pendencia_arquivo: $pendencia_arquivo, itens: $itens, replay: $replay}'
+  exit 0
+fi
+
+# Registro de achado de revisão (recorrência técnica por padrão ou decisão humana explícita).
 [ -n "$CLASSE" ] || uso "falta --classe"
 [ -n "$SEVERIDADE" ] || uso "falta --severidade"
 [ -n "$VARIANTE" ] || uso "falta --variante"
+if [ "$NATUREZA" != "tecnica" ] && [ "$NATUREZA" != "decisao_humana" ]; then
+  uso "--natureza deve ser tecnica ou decisao_humana"
+fi
+if [ "$DECISAO_IMEDIATA" -eq 1 ]; then
+  if [ "$NATUREZA_SET" -ne 1 ] || [ "$NATUREZA" != "decisao_humana" ]; then
+    uso "--decisao-humana exige --natureza decisao_humana explícito"
+  fi
+fi
+if [ "$NATUREZA" = "decisao_humana" ] && [ -z "$(printf '%s' "$JUSTIFICATIVA" | tr -d '[:space:]')" ]; then
+  uso "--natureza decisao_humana exige --justificativa verificável"
+fi
 
-args=(us achado "$US" --rodada "$RODADA" --pr "$PR_URL" --classe "$CLASSE" --severidade "$SEVERIDADE" --variante "$VARIANTE" --output json)
+# Fixa classificação, abertura imediata e justificativa na evidência estável (limite 500 chars da Central)
+# para impedir que replay conflitante da mesma variante passe despercebido pelo conflito da Central.
+tag_class="nat=${NATUREZA};imed=${DECISAO_IMEDIATA}"
+if [ -n "$JUSTIFICATIVA" ]; then
+  just_limpa=$(printf '%s' "$JUSTIFICATIVA" | tr '\n\r' '  ' | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//')
+  tag_class="${tag_class};just=${just_limpa}"
+fi
+if [ -n "$EVIDENCIA" ]; then
+  evidencia_final="[${tag_class}] ${EVIDENCIA}"
+else
+  evidencia_final="[${tag_class}]"
+fi
+evidencia_final=$(jq -rn --arg s "$evidencia_final" '$s[0:500]')
+
+args=(us achado "$US" --rodada "$RODADA" --pr "$PR_CANONICA" --classe "$CLASSE" --severidade "$SEVERIDADE" --variante "$VARIANTE" --natureza "$NATUREZA" --evidencia "$evidencia_final" --output json)
+[ -n "$CICLO" ] && args+=(--ciclo "$CICLO")
 [ -n "$SHA" ] && args+=(--sha "$SHA")
 [ -n "$MODELO" ] && args+=(--modelo "$MODELO")
 [ -n "$ESFORCO" ] && args+=(--esforco "$ESFORCO")
+[ -n "$FAMILIA" ] && args+=(--familia "$FAMILIA")
 [ "$REGRESSAO" -eq 1 ] && args+=(--regressao)
 [ "$FALSO_ACEITE" -eq 1 ] && args+=(--falso-aceite)
-[ -n "$EVIDENCIA" ] && args+=(--evidencia "$EVIDENCIA")
+[ -n "$JUSTIFICATIVA" ] && args+=(--justificativa "$JUSTIFICATIVA")
+[ "$DECISAO_IMEDIATA" -eq 1 ] && args+=(--decisao-humana)
+[ -n "$COORD" ] && args+=(--coord "$COORD")
 
+errf=$(novo_tmp)
 rc=0
-out=$(orq "${args[@]}" 2>&1) || rc=$?
+out=$(orq "${args[@]}" 2>"$errf") || rc=$?
+err_txt=$(cat "$errf" 2>/dev/null || true)
+
 if [ "$rc" -ne 0 ]; then
+  junto="${out}${err_txt}"
   cod=$(jq -r '.error.code // ""' <<<"$out" 2>/dev/null || true)
   if [ "$cod" = "pr_ja_aprovada_mesmo_sha" ]; then
-    jq -cn --arg sinal pr_ja_aprovada_mesmo_sha --arg pr "$PR_URL" --arg sha "$SHA" --arg erro "$out" \
+    jq -cn --arg sinal pr_ja_aprovada_mesmo_sha --arg pr "$PR_CANONICA" --arg sha "$SHA" --arg erro "$out" \
       '{sinal: $sinal, pr_url: $pr, sha: $sha, erro: $erro}'
     exit 3
   fi
-  jq -cn --arg sinal erro --arg erro "$out" '{sinal: $sinal, erro: $erro}'
+  if grep -qE "unknown flag: --natureza|servidor_desatualizado|cliente_desatualizado|operacao_incompativel_versao" <<<"$junto"; then
+    jq -cn --arg sinal orq_desatualizado --arg erro "$junto" \
+      '{sinal: $sinal, acao_requerida: "atualize o servidor e a CLI do orq para versão compatível (orq upgrade) antes de usar o fluxo consolidado", erro: $erro}'
+    exit 4
+  fi
+  if [ "$cod" = "chave_idempotente_divergente" ]; then
+    jq -cn --arg sinal conflito_classificacao --arg erro "$out" \
+      '{sinal: $sinal, erro: $erro}'
+    exit 1
+  fi
+  jq -cn --arg sinal erro --arg erro "${out:-$err_txt}" '{sinal: $sinal, erro: $erro}'
+  exit 1
+fi
+
+if ! jq -e 'type == "object"' <<<"$out" >/dev/null 2>&1; then
+  jq -cn --arg sinal erro --arg erro "saída inválida de orq us achado: ${out:-$err_txt}" '{sinal: $sinal, erro: $erro}'
   exit 1
 fi
 
 acao=$(jq -r '.avaliacao.acao // "corrigir_caso"' <<<"$out")
-ocorrencias=$(jq -r '.avaliacao.ocorrencias_rodadas // 1' <<<"$out")
-ciclo=$(jq -r '.achado.ciclo // 1' <<<"$out")
-# S5: usa SEMPRE a URL canônica devolvida pela API (ex.: .../pull/76, sem /files) e o ID/sequência
-# único da escalada para derivar o slug e vincular o arquivo à decisão exata (Opção 1A)!
-pr_canonica=$(jq -r '.achado.pr_url // .avaliacao.pr_url // ""' <<<"$out")
-[ -n "$pr_canonica" ] || pr_canonica="$PR_URL"
-esc_seq=$(jq -r '.avaliacao.decisao_unica.sequencia // 1' <<<"$out")
-esc_cod=$(jq -r '.avaliacao.decisao_unica.escalada_codigo // ""' <<<"$out")
-pend_arquivo=""
-aviso=""
+nat_out=$(jq -r '.avaliacao.natureza // ""' <<<"$out")
+estagio_out=$(jq -r '.avaliacao.estagio // ""' <<<"$out")
+episodio_previo=false
 
-# S5: na 3ª ocorrência, gera (uma única vez por episódio de escalada, com slug determinístico
-# incluindo URL canônica + repo + PR + ciclo + classe + episódio + hash curto e escrita atômica)
-# o arquivo Markdown completo de decisão contendo o código único da escalada.
-if [ "$acao" = "interromper_e_decidir" ]; then
-  if [ -z "$PENDENCIAS_DIR" ]; then
-    aviso="pendencias_dir_nao_informado"
-  else
-    mkdir -p "$PENDENCIAS_DIR"
-    repo=$(printf '%s' "$pr_canonica" | sed -E 's#^https?://[^/]+/##; s#/(pull|-/merge_requests)/[0-9]+.*$##; s#.*/##' | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_-' '-')
-    pr_num=$(printf '%s' "$pr_canonica" | sed -E 's#^.*/(pull|-/merge_requests)/([0-9]+).*$#\2#' | grep -oE '^[0-9]+$' || echo "pr")
-    hash6=$(printf '%s|%s|%s|%s' "$pr_canonica" "$ciclo" "$CLASSE" "$esc_seq" | sha256sum | cut -c1-6)
-    base_slug=$(printf 'dec-%s-pr%s-c%s-%s-e%s' "$repo" "$pr_num" "$ciclo" "$CLASSE" "$esc_seq" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_-' '-' | sed -E 's/-+/-/g; s/^-//; s/-$//' | cut -c1-52 | sed 's/-$//')
-    slug="${base_slug}-${hash6}"
-    pend_arquivo="${PENDENCIAS_DIR}/${slug}.md"
-    if [ ! -e "$pend_arquivo" ]; then
-      variantes_md=$(jq -r '.avaliacao.variantes_anteriores[]? | "- " + .' <<<"$out")
-      modelos_txt=$(jq -r '.avaliacao.modelos_envolvidos | join(", ")' <<<"$out")
-      # O catálogo da Central é a origem da ação e de todo o texto exibido.
-      opcoes=$(jq -er '.avaliacao.opcoes | select(length >= 2) | map(
-        "  - id: \(.id)\n    titulo: \(.titulo)\n    descricao: \(.descricao)\n    recomendada: \(.recomendada)\n    acao: \(.acao)"
-      ) | join("\n")' <<<"$out") || { echo "Central sem opções do episódio" >&2; exit 1; }
-      tmp=$(mktemp "${PENDENCIAS_DIR}/.${slug}.XXXXXX.tmp")
-      cat >"$tmp" <<EOF
----
-tipo: decisao
-titulo: Recorrência da classe ${CLASSE} na PR ${repo}#${pr_num} (${ocorrencias}ª ocorrência, ciclo ${ciclo}, escalada ${esc_seq})
-autor: ${AUTOR}
-opcoes:
-${opcoes}
----
-## Contexto
-A classe de causa \`${CLASSE}\` recorreu em ${ocorrencias} rodadas distintas na PR ${pr_canonica} (US ${US}, ciclo ${ciclo}, escalada \`${esc_cod:-e${esc_seq}}\`, modelos envolvidos: ${modelos_txt:-nao_informado}).
-
-Variantes registradas:
-${variantes_md}
-
-## Pergunta
-Como devemos prosseguir diante da ${ocorrencias}ª ocorrência da classe \`${CLASSE}\` nesta PR (${repo}#${pr_num}, escalada \`${esc_cod:-e${esc_seq}}\`): redesenhar a invariante antes de nova rodada ou aceitar o limite documentado?
-
-## Recomendação
-Opção 1 (redesenhar a invariante da classe antes de nova rodada), para interromper o acúmulo de devoluções pontuais no mesmo desenho.
-
-## O que fica bloqueado
-Apenas novas rodadas de correção da PR ${pr_canonica} na US ${US}. Demais PRs já aprovadas e outras US da onda seguem em execução normalmente.
-
-## Evidências
-- Escalada: ${esc_cod:-e${esc_seq}} (episódio ${esc_seq})
-- PR: ${pr_canonica}
-- Classe de causa: ${CLASSE} (${ocorrencias} rodadas, ciclo ${ciclo})
-- SHA mais recente: ${SHA:-nao_informado}
-- Última variante: ${VARIANTE}
-EOF
-      # Escrita concorrente segura: link atômico falha se outro processo já criou o destino
-      if ! ln "$tmp" "$pend_arquivo" 2>/dev/null; then
-        rm -f "$tmp"
-      else
-        rm -f "$tmp"
-      fi
-    fi
-    # S5: confirma que o arquivo de pendência realmente existe e não está vazio após a publicação atômica!
-    if [ ! -f "$pend_arquivo" ] || [ ! -s "$pend_arquivo" ]; then
-      jq -cn --arg sinal erro --arg erro "falha ao publicar pendência em $pend_arquivo" '{sinal: $sinal, erro: $erro}'
-      exit 1
-    fi
+# Só considera servidor incompatível quando o campo .avaliacao.natureza está ausente (pré-v16).
+# Quando .avaliacao.natureza == "decisao_humana" numa entrada técnica, um episódio humano/legado
+# já aberto prevaleceu na Central e deve ser preservado sem auditar/reconciliar automaticamente.
+if [ "$NATUREZA" = "tecnica" ] && [ "$acao" = "interromper_e_decidir" ]; then
+  if [ -z "$nat_out" ]; then
+    jq -cn --arg sinal orq_desatualizado --argjson resultado "$out" \
+      '{sinal: $sinal, acao_requerida: "servidor orq incompatível com recorrência técnica v16+; atualize antes de prosseguir", resultado: $resultado}'
+    exit 4
+  fi
+  if [ "$nat_out" = "decisao_humana" ]; then
+    episodio_previo=true
   fi
 fi
 
 jq -cn \
   --arg sinal "$acao" \
-  --arg pendencia_arquivo "$pend_arquivo" \
-  --arg aviso "$aviso" \
+  --arg natureza "${nat_out:-$NATUREZA}" \
+  --arg estagio "$estagio_out" \
+  --argjson episodio_previo_preservado "$episodio_previo" \
   --argjson resultado "$out" \
-  '{sinal: $sinal, pendencia_arquivo: (if $pendencia_arquivo == "" then null else $pendencia_arquivo end), aviso: (if $aviso == "" then null else $aviso end), resultado: $resultado}'
+  '{sinal: $sinal, natureza: $natureza, estagio: (if $estagio == "" then null else $estagio end), episodio_previo_preservado: $episodio_previo_preservado, pendencia_arquivo: null, resultado: $resultado}'
 exit 0

@@ -47,16 +47,17 @@ Reutilize a mesma tabela nas rodadas de correção (`r≥2`), acrescentando nova
 
 ## Recorrências por PR e classe (decisão da Central)
 
-A contagem de recorrências e a decisão de escalada pertencem exclusivamente à Central (`orq us achado` / [`scripts/registrar-recorrencia.sh`](../scripts/registrar-recorrencia.sh), US #145), por `(PR, classe)`, **sem segundo contador** neste arquivo:
+A contagem de recorrências e a decisão de escalada pertencem exclusivamente à Central (`orq us achado` / [`scripts/registrar-recorrencia.sh`](../scripts/registrar-recorrencia.sh), US #145, #158, #181), por `(PR, classe)`, **sem segundo contador** neste arquivo:
 
 - **1ª ocorrência (`corrigir_caso`)**: corrigir o caso e vincular regra, teste e evidência ao novo SHA.
 - **2ª ocorrência (`corrigir_classe_com_matriz`)**: ampliar esta matriz para todos os caminhos relevantes do mecanismo, incluir controles válidos, inválidos e regressões anteriores e corrigir o mecanismo.
-- **3ª ocorrência (`interromper_e_decidir`)**: interromper novas rodadas no mesmo desenho e abrir a única decisão humana pela Central.
+- **3ª ocorrência técnica (`redesenhar_tecnico`)**: interromper a repetição no mesmo desenho e conduzir redesenho técnico conjunto (`orq us classe-redesenho`), **sem abrir pendência humana** nem aceitar o defeito. Persistindo após redesenho: `escalar_tecnico` (`orq us classe-escalar` com análise independente ou troca autorizada preservando famílias) e, sem progresso ou alternativa, `bloquear_impedimento` (responsável, próxima ação e condição de reavaliação).
+- **Decisão humana genuína (`interromper_e_decidir` + `--fechar-lote-decisao`)**: reservada a escolhas reais de escopo, risco a aceitar, regra de negócio ou autorização (`--natureza decisao_humana` + `--justificativa`), consolidada em uma única pendência por `(PR, ciclo, rodada)` com respostas por item.
 - **PR aprovada com SHA inalterado (`--aprovar-pr` / `pr_ja_aprovada_mesmo_sha`)**: preservada intacta mesmo após troca de modelo; não reabrir revisão nem contagem sem novo SHA.
 
 | PR | Classe (Central) | Decisão da Central | Regras/caminhos ampliados na matriz | Referência / Pendência |
 |---|---|---|---|---|
-| `[<repo>#<n>](<url>)` | `<slug-da-classe>` | `corrigir_caso` \| `corrigir_classe_com_matriz` \| `interromper_e_decidir` | `R1.1, R1.2` | `escalada` / `P<n>` (quando 3ª) |
+| `[<repo>#<n>](<url>)` | `<slug-da-classe>` | `corrigir_caso` \| `corrigir_classe_com_matriz` \| `redesenhar_tecnico` \| `escalar_tecnico` \| `bloquear_impedimento` \| `interromper_e_decidir` | `R1.1, R1.2` | `escalada` / lote `P<n>` (quando decisão humana) |
 
 ---
 
@@ -112,5 +113,5 @@ Na mesma PR `[orq#77](https://github.com/BasisTI/orq/pull/77)`, com classes `esf
 2. **r2 (`B`, modelo `gpt-6.3-astra`)** → Central retorna `corrigir_caso` (1ª de `B`).
 3. **r3 (`A`, modelo `claude-opus-5-5`, troca de modelo)** → Central conta 2ª de `A` e retorna `corrigir_classe_com_matriz` → executor amplia `contrato-comportamento.md` com todos os caminhos de `A` (`orq us status` e `orq reserva renovar --status`, controles válidos/inválidos e regressões) e corrige o mecanismo.
 4. **r4 (`B`, modelo `gemini-4-neon-medium`)** → Central conta 2ª de `B` e retorna `corrigir_classe_com_matriz`.
-5. **r5 (`A`, modelo `gpt-6.3-astra`)** → Central conta 3ª de `A` e retorna `interromper_e_decidir` → ciclo interrompido e pendência única aberta por `registrar-recorrencia.sh` (sem afetar outras PRs).
+5. **r5 (`A`, modelo `gpt-6.3-astra`, natureza `tecnica`)** → Central conta 3ª de `A` e retorna `redesenhar_tecnico` → ciclo no mesmo desenho é interrompido para redesenho técnico conjunto (`orq us classe-redesenho`), **sem abrir pergunta humana** (decisões humanas genuínas da rodada seguem separadas em lote consolidado via `--fechar-lote-decisao`).
 6. **Aprovação (`--aprovar-pr` no SHA `a1b2c3d`)** → tentativa posterior de registrar achado em `a1b2c3d` (inclusive após troca de modelo) é recusada com `pr_ja_aprovada_mesmo_sha` (saída 3), preservando a PR aprovada intacta.
