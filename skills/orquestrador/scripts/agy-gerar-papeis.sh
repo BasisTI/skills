@@ -1,68 +1,12 @@
 #!/bin/bash
 # Gera os papéis nativos do agy (`~/.gemini/config/agents/<papel>/agent.md`) a partir
-# dos papéis canônicos do clone (`agents/<papel>.md`).
-#
-# Por que gerar e não apontar um link: agente do agy SEM `tools` no frontmatter
-# recebe só um conjunto pequeno de leitura (skill embutida `migrate-agent-settings`),
-# e o `agent.md` do papel não tem `tools` porque, no Claude Code, a ausência do campo
-# quer dizer "todas" e o campo, quando existe, restringe com outros nomes (Read, Bash…).
-# No ensaio da orq #108, `agy --agent planejador` subiu só com `read_file` e MCP: não
-# gravou o retorno nem rodou `taiga`/`herdr`. O arquivo gerado leva o frontmatter do agy
-# e o corpo do papel sem alteração; o canônico continua sem `tools`.
-#
-# Frontmatter gerado: `name` e `description` do canônico (a `description` copiada
-# linha a linha; vazia é recusada), `subagent: true`, `mainAgent: true` e `tools`.
-#   `mainAgent: true` é o que faz `agy agents` listar o papel e `--agent <papel>` valer na
-#   sessão do worker; com `mainAgent: false` (o que a `migrate-agent-settings` manda para
-#   subagente) o papel some da lista (orq #111). `subagent: true` fica: a skill o manda
-#   para agente importado e ele só acrescenta o papel como subagente invocável.
-#   - Canônico SEM `tools` (todas, no Claude Code): `tools` completo do agy,
-#     [read_file, edit_file, write_file, run_command, manage_task, search_web].
-#   - Canônico COM `tools` (restritivo): mapeado como a `migrate-agent-settings`:
-#     Read/Glob/Grep -> read_file; Edit/MultiEdit -> edit_file; Write -> write_file;
-#     Bash -> run_command e manage_task; WebSearch/WebFetch -> search_web. Grant sem
-#     equivalente é descartado com aviso no stderr. Se nada sobrar, o papel é recusado
-#     (rc 1): nunca se dá o conjunto completo a um papel que restringia.
-# Campos do Claude Code (`mode`, `model`, `color`) são descartados.
-#
-# Corpo: tudo depois do `---` que fecha o frontmatter é copiado byte a byte, sem
-# newline final acrescentado nem removido; o corpo gerado vem depois de UMA linha de
-# marca. Frontmatter com CRLF ou BOM, canônico vazio ou sem corpo: recusado (rc 1).
-#
-# Rode de novo depois de cada `git pull` do clone: a cópia gerada não acompanha o
-# canônico sozinha. Rodar duas vezes seguidas não muda nada (nem o mtime).
+# dos canônicos do clone (`agents/<papel>.md`), com `subagent: true`, `mainAgent: true`
+# e `tools` mapeado para o agy. Reexecute após `git pull`. Ver references/harnesses.md.
 #
 # Uso:
 #   agy-gerar-papeis.sh [--agentes <dir>] [--destino <dir>] [--substituir-link] [papel...]
 #
-#   --agentes  pasta `agents/` do clone. Padrão: a do repositório desta skill.
-#   --destino  pasta de agentes do agy. Padrão: ${GEMINI_HOME:-~/.gemini}/config/agents.
-#              Recusado (rc 3) se ele ou qualquer diretório do caminho for link simbólico
-#              (barra final ignorada); só os ancestrais do $HOME ficam de fora da conferência.
-#              Componente `..` também é recusado (rc 3). Limite conhecido (orq #113, M7): com
-#              --destino RELATIVO, o caminho é lido a partir do $PWD lógico; se o $HOME é o
-#              caminho real (`/var/home/u`) e o $PWD entrou por um link (`/home/u`), o link
-#              do $PWD não é reconhecido como ancestral do $HOME e o destino é recusado (rc 3,
-#              falso positivo que não grava nada). Contorno: passe --destino absoluto.
-#   Nome reservado do agy é comparado sem distinguir caixa (`Self`, `SELF`).
-#   papel...   nomes (sem .md). Padrão: todos os `*.md` de --agentes.
-#   --substituir-link  troca por arquivo gerado um `agent.md` que hoje é link simbólico
-#              (a instalação antiga da orq #107). Sem a opção, o link é recusado.
-#
-# Todos os papéis são validados e gerados num diretório de rascunho ANTES de qualquer
-# escrita: nome inválido, papel inexistente ou frontmatter ruim em QUALQUER papel
-# aborta tudo sem gravar nada. Depois, papel a papel: `agent.md` existente só é
-# sobrescrito se a PRIMEIRA linha depois do frontmatter dele começar com a marca
-# "gerado por agy-gerar-papeis.sh". Arquivo próprio da pessoa (sem a marca ali, mesmo
-# com a marca no meio do corpo) e diretório do papel que seja link são recusados, nunca
-# perdidos. A escrita vai para um temporário no próprio diretório, é conferida contra o
-# rascunho e só então vai por `mv -T`; um `trap` limpa os temporários.
-#
-# Códigos de saída:
-#   0  gerado, ou já estava igual
-#   3  recusado (arquivo sem a marca, link, diretório link); os demais são processados
-#   2  uso (opção desconhecida, nome de papel inválido)
-#   1  erro (papel ausente, frontmatter inválido, falha ao gravar ou conferir)
+# Códigos: 0 gerado/igual | 1 erro | 2 uso | 3 recusado (sem marca, link ou `..`)
 set -euo pipefail
 
 MARCA='<!-- gerado por agy-gerar-papeis.sh a partir de'
@@ -84,7 +28,10 @@ limpar() {
 trap limpar EXIT
 trap 'exit 130' INT TERM
 
-uso() { sed -n '/^# Uso:/,/^# Todos os papéis/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' >&2; exit 2; }
+uso() {
+  echo "uso: agy-gerar-papeis.sh [--agentes <dir>] [--destino <dir>] [--substituir-link] [papel...]" >&2
+  exit 2
+}
 
 while [ $# -gt 0 ]; do
   case "$1" in

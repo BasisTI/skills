@@ -5,9 +5,13 @@ set -euo pipefail
 
 AQUI=$(cd "${BASH_SOURCE[0]%/*}" && pwd)
 SKILL_DIR=$(cd "$AQUI/../.." && pwd)
-SELECIONAR="$SKILL_DIR/scripts/selecionar-alias.py"
-VALIDAR_REL="$SKILL_DIR/scripts/validar-relatorio.py"
+ORQ_BIN="${ORQ_BIN:-orq}"
 EXAMPLE_TOML="$SKILL_DIR/assets/orquestrador.example.toml"
+
+if ! command -v "$ORQ_BIN" >/dev/null 2>&1; then
+  echo "ERRO: binário orq não encontrado (defina ORQ_BIN ou coloque orq no PATH)" >&2
+  exit 1
+fi
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -86,12 +90,12 @@ assert_grep "restrito a mudanças irreversíveis em revisao-e-conclusao.md" "irr
 assert_grep "desenho.md citado em SKILL.md" "desenho\.md" "$SKILL_DIR/SKILL.md"
 assert_grep "desenho.md citado em pacote-worker.md" "desenho\.md" "$SKILL_DIR/assets/pacote-worker.md"
 
-# 3. Contratos reais: seleção sem --sha (selecionar-alias.py) e validação de relatório R1 (validar-relatorio.py)
+# 3. Contratos reais: seleção sem --sha (orq alias selecionar|validar) e validação de relatório R1 (orq relatorio validar)
 US_DIR="$TMP/orq/TG-903"
 mkdir -p "$US_DIR/implementacao/r1"
 
 CONTRATO_JSON="$US_DIR/contrato-execucao.json"
-python3 "$SELECIONAR" \
+"$ORQ_BIN" alias selecionar \
   --config "$EXAMPLE_TOML" \
   --papel revisao \
   --executor-familia claude \
@@ -100,17 +104,18 @@ python3 "$SELECIONAR" \
   --us 903 \
   --rodada 1 \
   --base origin/main \
-  --saida "$CONTRATO_JSON" >/dev/null
+  --saida "$CONTRATO_JSON" \
+  --output json >/dev/null
 
-python3 "$SELECIONAR" \
+"$ORQ_BIN" alias validar "$CONTRATO_JSON" \
   --config "$EXAMPLE_TOML" \
-  --validar-contrato "$CONTRATO_JSON" \
-  --base origin/main >/dev/null
+  --base origin/main \
+  --output json >/dev/null
 
 FAM_REV=$(jq -r '.escolhido.familia' "$CONTRATO_JSON")
 VERSAO_JSON=$(jq -r '.versao_contrato' "$CONTRATO_JSON")
 if [ "$FAM_REV" != "claude" ] && [ -n "$FAM_REV" ] && [ "$VERSAO_JSON" != "null" ]; then
-  pass "seleção e validação sem --sha via selecionar-alias.py mantém contrato JSON intacto e família distinta ($FAM_REV)"
+  pass "seleção e validação sem --sha via orq alias mantém contrato JSON intacto e família distinta ($FAM_REV)"
 else
   fail "contrato JSON ou família inválida (fam=$FAM_REV versao=$VERSAO_JSON)"
 fi
@@ -129,10 +134,10 @@ Todos os testes locais passaram.
 - desenho.md consultado para a mudança irreversível.
 EOF
 
-if python3 "$VALIDAR_REL" --arquivo "$US_DIR/implementacao/r1/relatorio.md" --rodada 1 --sha 1111111222222233333334444444555555566666 --pr BasisTI/skills#903 >/dev/null; then
-  pass "validar-relatorio.py valida relatório R1 normalmente"
+if "$ORQ_BIN" relatorio validar --arquivo "$US_DIR/implementacao/r1/relatorio.md" --rodada 1 --sha 1111111222222233333334444444555555566666 --pr BasisTI/skills#903 --output json >/dev/null; then
+  pass "orq relatorio validar valida relatório R1 normalmente"
 else
-  fail "validar-relatorio.py recusou relatório R1 válido"
+  fail "orq relatorio validar recusou relatório R1 válido"
 fi
 
 if [ "$falhas" -ne 0 ]; then

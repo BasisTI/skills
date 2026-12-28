@@ -6,12 +6,12 @@ Consulte `<harness> --help` para flags da versão instalada. Aliases, famílias 
 
 Escolha a espera pela capacidade do runtime do coordenador (sem restringir nem preferir harness/modelo):
 
-- **Background reativo com notificação:** execute `scripts/espera-onda.sh` (ou `scripts/vigia-agy.sh` para `agy`) em background antes de encerrar o turno.
-- **Sem wakeup de background:** delegue ao daemon `orq` (sinaliza via `herdr agent prompt` quando pronto) ou rode `espera-onda.sh` com `--limite-s` curto no turno. Nunca improvise panes auxiliares nem laços manuais.
+- **Background reativo com notificação:** execute `orq onda esperar` (ou `scripts/vigia-agy.sh` para `agy`) em background antes de encerrar o turno.
+- **Sem wakeup de background:** delegue ao daemon `orq` (sinaliza via `herdr agent prompt` quando pronto) ou rode `orq onda esperar` com `--limite-s` curto no turno. Nunca improvise panes auxiliares nem laços manuais.
 
 ## Claude Code
 
-- `espera-onda.sh` em `run_in_background` (`--limite-s 6600`; se morta, confira estado/relatório e rearme). Com worker ativo, **não use `AskUserQuestion`** — abra pendência pelo arquivo e repita em texto.
+- `orq onda esperar` em `run_in_background` (`--limite-s 6600`; se morta, confira estado/relatório e rearme). Com worker ativo, **não use `AskUserQuestion`** — abra pendência pelo arquivo e repita em texto.
 - Limite de 5 h sem relatório aciona fallback imediato. Configure `--add-dir`/regras no escopo do projeto (sem `Bash(rm *)` nem bypass).
 
 ## Codex

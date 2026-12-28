@@ -1,43 +1,13 @@
 #!/bin/bash
-# Replica, para um worktree novo, a confiança nos hooks do repo que o Codex já
-# guarda para o checkout principal (`[hooks.state."<hooks.json>:<evento>:<i>:<j>"]`
-# no config.toml). Sem isso, o Codex pergunta "trust this hook?" a cada worktree e
-# o `herdr-workers.sh start` estoura o timeout nessa pergunta.
-#
-# O despacho roda este script logo depois de criar o worktree e ANTES de lançar o
-# Codex nele (references/despacho.md, "Worktree e pacote").
-#
-# Nunca cria confiança nova: só copia `trusted_hash` que o checkout principal já
-# tem, e só quando o `.codex/hooks.json` do worktree é byte a byte igual ao do
-# checkout (sha256). O hash vale para a definição do hook, então a cópia só é
-# válida com o arquivo idêntico. Se diferir, a pergunta do Codex volta, como deve.
+# Replica para um worktree a confiança em `.codex/hooks.json` já existente no
+# checkout principal (tabelas `hooks.state` no config.toml do Codex), somente
+# quando o sha256 dos arquivos coincide. Ver references/ondas-e-despacho.md.
 #
 # Uso:
-#   codex-confiar-hooks.sh <worktree> [--checkout <repo principal>] [--config <config.toml>] [--podar]
+#   codex-confiar-hooks.sh <worktree> [--checkout <repo>] [--config <config.toml>] [--podar]
 #   codex-confiar-hooks.sh --podar [--config <config.toml>]
 #
-#   <worktree>   raiz do worktree recém-criado.
-#   --checkout   repo principal. Padrão: o pai do `git rev-parse --git-common-dir`.
-#   --config     padrão: ${CODEX_HOME:-~/.codex}/config.toml.
-#   --podar      remove do config as entradas hooks.state cujo hooks.json não
-#                existe mais (worktrees limpos). Só mexe em tabelas hooks.state.
-#                Pode vir sozinho (sem <worktree>).
-#
-# Só lê e escreve tabelas `hooks.state`; as demais seções do config (cabeçalhos de
-# MCP, por exemplo) passam intactas e nunca são impressas. Antes da primeira
-# escrita faz backup (`<config>.bak-<data>`); grava em temporário + mv; relê e
-# confere. Rodar duas vezes não duplica nada.
-#
-# Códigos de saída:
-#   0  feito, ou nada a fazer (worktree sem .codex/hooks.json; entradas já lá)
-#   3  recusado, nada gravado (hooks.json diferente do checkout, checkout sem
-#      hooks.json ou sem entradas): o Codex vai perguntar; aí vale a resposta
-#      manual "Continue without trusting"
-#   2  uso
-#   1  erro (falha ao gravar ou conferir)
-#
-# Limite: o caminho é comparado como texto; caminho com aspas ou barra invertida
-# (escapes do TOML) não é reconhecido.
+# Códigos: 0 ok/nada a fazer | 1 erro | 2 uso | 3 recusado (nada gravado)
 set -euo pipefail
 
 USO='uso: codex-confiar-hooks.sh <worktree> [--checkout <repo>] [--config <config.toml>] [--podar]

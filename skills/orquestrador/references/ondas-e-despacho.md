@@ -18,7 +18,7 @@
 ## Despacho, worktree e recursos
 
 - **Dono:** crie US com `--owner-assignee <taiga_responsavel_padrao>`; preencha `assigned_to` vazio via `taiga story update` sem sobrescrever dono existente.
-- **Par e worktree:** resolva via `scripts/selecionar-alias.py` (`"par-padrao"` dispensa pergunta). Crie worktree via `wt` (cwd explícito); para Codex, rode `scripts/codex-confiar-hooks.sh <worktree>`. Grave `orq recursos gravar <ref> --repo <checkout> (--worktree <wt> --branch <br> | --worktree-revisao <wt> [--branch <br>]) --pane <agente>…` (sem `..`/symlinks).
+- **Par e worktree:** resolva via `orq alias selecionar` (`"par-padrao"` dispensa pergunta). Crie worktree via `wt` (cwd explícito); para Codex, rode `scripts/codex-confiar-hooks.sh <worktree>`. Grave `orq recursos gravar <ref> --repo <checkout> (--worktree <wt> --branch <br> | --worktree-revisao <wt> [--branch <br>]) --pane <agente>…` (sem `..`/symlinks).
 - **`TMPDIR` e Docker:** `--env TMPDIR=/tmp/orq/<projeto>/TG-<ref>`. Docker leva `orq.us=<projeto>/<ref>` e `orq.onda=<id>` (`docker compose -p orq-<projeto>-<ref>`). Nunca desligue Ryuk.
 
 ## Layout Herdr e nomes

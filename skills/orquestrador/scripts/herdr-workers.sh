@@ -1,65 +1,22 @@
 #!/bin/bash
-# Lança, avisa e consulta workers do Herdr sem montar comando em variável.
-# Usado pelo coordenador (references/despacho.md e references/acompanhamento.md).
-#
-# Não age sobre nada além do que o subcomando diz: `start` abre agentes em panes
-# que você indicou, `prompt` envia UMA vez, `estado` só lê (`herdr agent get`).
+# Lança, aciona e consulta workers do Herdr (references/ondas-e-despacho.md,
+# references/acompanhamento-e-central.md). Saída: sempre um JSON numa linha só.
 #
 # Uso:
-#   herdr-workers.sh start  --kind <harness> [--timeout <ms>] <nome>=<pane>... [-- <arg do agente>...]
-#   herdr-workers.sh prompt <agente> <texto> [--timeout <ms>]
+#   herdr-workers.sh start  --kind <harness> [--timeout <ms>] <nome>=<pane>... [-- <args...>]
+#   herdr-workers.sh prompt <agente> <texto> [--timeout <ms>] [--sessao <id>]
 #   herdr-workers.sh estado <agente>
 #   herdr-workers.sh filhos <agente>
+#   herdr-workers.sh suporta-sessao
 #
-#   <nome>=<pane>  um par por worker, já separado (`tg-77_executor=wA:p31`).
-#                  O nome segue [a-z][a-z0-9_-]{0,31}. Tudo o que vier depois de
-#                  `--` vai ao agente, na ordem (`-- --no-daemon` no Codex).
-#   --timeout      em ms. start: espera o agente ficar pronto (padrão 30000).
-#                  prompt: espera depois do envio (padrão 60000). Máximo 7200000
-#                  (2 h); nenhuma espera é indefinida.
+# Códigos:
+#   start   0 iniciado | 1 falhou | 2 uso
+#   prompt  0 entregue/entregue_timeout | 1 erro | 2 uso | 3 nao_confirmado
+#           4 recusado_bloqueado/recusado_sessao_divergente | 5 sumiu | 6 sem_garantia_sessao
+#   estado  0 working | 10 idle | 11 blocked | 12 done | 13 sumiu | 14 desconhecido | 2 uso | 1 erro
+#   filhos  0 sem_filhos | 10 com_filhos | 13 sumiu | 2 uso | 1 erro
 #
-# Saída: SEMPRE um objeto JSON numa linha só, e é a última linha impressa. O campo
-# `sinal` diz o que aconteceu e `resumo` repete em texto. Diagnóstico nunca vai
-# para fora do JSON.
-#
-# Códigos de saída, por subcomando:
-#   start   0 todos os agentes iniciados (sinal `iniciado`)
-#           1 algum falhou (sinal `falhou`; `resultados` diz qual e por quê)
-#           2 uso / ambiente (nada foi iniciado: os pares são validados antes)
-#   prompt  0 entregue (`entregue`; ou `entregue_timeout`: o --wait estourou com
-#             o agente `working`, o que prova a entrega e NÃO é falha)
-#           1 erro inesperado do herdr
-#           2 uso / ambiente
-#           3 `nao_confirmado`: timeout sem o agente `working`. Nada foi
-#             reenviado; leia a saída (`herdr agent read`) antes de decidir
-#           4 `recusado_bloqueado`: o agente está `blocked` e nada foi enviado
-#           5 `sumiu`: o alvo não existe (`agent_not_found`)
-#   estado  0 working   10 idle   11 blocked   12 done   13 sumiu
-#           14 desconhecido (status que o Herdr não classificou)   2 uso   1 erro
-#   filhos  0 sem shell em background (sinal `sem_filhos`)
-#           10 com shell ou Monitor em background (sinal `com_filhos`;
-#              `filhos` lista pid e nome)   13 sumiu   2 uso   1 erro
-#           Lê a árvore de processos do pane: `herdr pane process-info` dá os
-#           pids em primeiro plano do pane (o agente) e `ps -eo pid=,ppid=,comm=`
-#           dá a ascendência. Conta os descendentes do agente cujo nome é de
-#           shell (bash, zsh, sh, dash, fish): é o que o Bash tool em background
-#           e o Monitor deixam rodando. Tudo por pid; nunca pela linha de
-#           comando (nada de pgrep -f). Servidores MCP e afins (node, python)
-#           não contam.
-#
-# Existe por duas falhas medidas em 2026-09-20 a 2026-11-12 nos transcripts dos
-# agentes:
-#   - o laço de disparo guardava os pares numa variável e fazia `set -- $x`; o
-#     zsh (o Bash tool roda em zsh) não separa palavras de variável, então
-#     `herdr agent start` recebeu `tg-245 w1:p3C_executor` como um alvo só
-#     ("agent target ... not found", "unknown option: 90000"): 21 falhas em
-#     6 sessões. Aqui os argumentos entram em array e o script é bash explícito.
-#   - `herdr agent prompt --wait` com timeout curto devolveu `timeout` em 1.358
-#     de 3.660 chamadas, na maioria com o prompt já entregue e o agente
-#     `working`, e foi tratado como falha (e às vezes reenviado). Aqui o
-#     timeout só é falha se o agente NÃO estiver `working`.
-#
-# Requer: herdr, jq (e ps, só para `filhos`).
+# Requer: herdr, jq (e ps para `filhos`).
 
 set -euo pipefail
 
@@ -282,15 +239,18 @@ cmd_estado() {
     sessao=$(jq -r '.result.agent.agent_session.value // .result.agent.session_id // ""' <<<"$out" 2>/dev/null || true)
     [ -n "$st" ] || st=desconhecido
   fi
+  local sinal msg code
   case "$st" in
-    working) emitir working "$agente está working" --arg agente "$agente" --arg estado "$st" --arg pane "$pane" --arg sessao "$sessao"; exit 0 ;;
-    idle) emitir idle "$agente está idle" --arg agente "$agente" --arg estado "$st" --arg pane "$pane" --arg sessao "$sessao"; exit 10 ;;
-    blocked) emitir blocked "$agente está blocked" --arg agente "$agente" --arg estado "$st" --arg pane "$pane" --arg sessao "$sessao"; exit 11 ;;
-    done) emitir "done" "$agente está done" --arg agente "$agente" --arg estado "$st" --arg pane "$pane" --arg sessao "$sessao"; exit 12 ;;
-    sumiu) emitir sumiu "$agente não existe (agent_not_found)" --arg agente "$agente" --arg estado "$st" --arg pane "$pane" --arg sessao "$sessao"; exit 13 ;;
-    erro) emitir erro "herdr agent get falhou para $agente" --arg agente "$agente" --arg estado "$st" --arg pane "$pane" --arg sessao "$sessao"; exit 1 ;;
-    *) emitir desconhecido "$agente com status não classificado: $st" --arg agente "$agente" --arg estado "$st" --arg pane "$pane" --arg sessao "$sessao"; exit 14 ;;
+    working) sinal=working; msg="$agente está working"; code=0 ;;
+    idle) sinal=idle; msg="$agente está idle"; code=10 ;;
+    blocked) sinal=blocked; msg="$agente está blocked"; code=11 ;;
+    done) sinal="done"; msg="$agente está done"; code=12 ;;
+    sumiu) sinal=sumiu; msg="$agente não existe (agent_not_found)"; code=13 ;;
+    erro) sinal=erro; msg="herdr agent get falhou para $agente"; code=1 ;;
+    *) sinal=desconhecido; msg="$agente com status não classificado: $st"; code=14 ;;
   esac
+  emitir "$sinal" "$msg" --arg agente "$agente" --arg estado "$st" --arg pane "$pane" --arg sessao "$sessao"
+  exit "$code"
 }
 
 # --- filhos ------------------------------------------------------------------
