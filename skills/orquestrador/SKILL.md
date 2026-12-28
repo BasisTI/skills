@@ -1,6 +1,10 @@
 ---
 name: orquestrador
-description: Coordena ondas de User Stories via Herdr e Central (`orq`): init guiado, despacho com separação de famílias, espera armada, revisão independente, merge conforme política e limpeza pós-merge. Use somente no projeto coordenador.
+description: >-
+  Coordena ondas de User Stories via Herdr e Central (`orq`): init guiado,
+  despacho com separação de famílias, espera armada, revisão independente,
+  merge conforme política e limpeza pós-merge. Use somente no projeto
+  coordenador.
 ---
 
 # Orquestrador
