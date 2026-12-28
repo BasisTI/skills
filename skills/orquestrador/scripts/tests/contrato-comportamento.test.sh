@@ -71,6 +71,30 @@ if "SKILL.md -> ausente.md" not in quebrados_neg:
 print("ok   links internos íntegros na skill enxuta e controle negativo M2 detecta quebra")
 PY
 
+# 1b. Validação real do frontmatter YAML da SKILL.md (evita quebra no parser do skills CLI) + controle negativo
+ruby -ryaml - "$SKILL_DIR/SKILL.md" <<'RB' || falhas=$((falhas + 1))
+path = ARGV[0]
+text = File.read(path, encoding: "UTF-8")
+m = /\A---\r?\n(.*?)\r?\n---(?:\r?\n|\z)/m.match(text)
+abort "FAIL frontmatter ausente em #{path}" unless m
+begin
+  data = YAML.safe_load(m[1])
+rescue => e
+  abort "FAIL frontmatter YAML inválido em #{path}: #{e.message}"
+end
+abort "FAIL name inválido em #{path}" unless data.is_a?(Hash) && data["name"] == "orquestrador"
+abort "FAIL description vazia em #{path}" unless data["description"].is_a?(String) && !data["description"].strip.empty?
+
+# Controle negativo: mapeamento aninhado em scalar sem aspas (como `Central (orq): init`) deve falhar no parser
+begin
+  YAML.safe_load("name: orquestrador\ndescription: A (`orq`): B\n")
+  abort "FAIL controle negativo YAML não rejeitou dois-pontos sem aspas"
+rescue Psych::SyntaxError
+  # esperado
+end
+puts "ok   frontmatter YAML válido em SKILL.md e controle negativo rejeita dois-pontos sem aspas"
+RB
+
 # 2. Compatibilidade com validar-relatorio.py (evidência suficiente vs insuficiente, sem enfraquecer o validador)
 REL_OK="$TMP/relatorio-suficiente.md"
 cat >"$REL_OK" <<'EOF'
