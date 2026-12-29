@@ -99,6 +99,9 @@ export FAKE_GET_STATUS="" FAKE_PROMPT=notfound
 caso "prompt agente sumiu" 5 sumiu -- W prompt tg-1_executor "olá"
 export FAKE_GET_STATUS=idle FAKE_PROMPT=outro
 caso "prompt erro inesperado" 1 erro -- W prompt tg-1_executor "olá"
+export FAKE_GET_STATUS=idle FAKE_PROMPT=ok
+caso "prompt --sessao sem suporte a --session-id" 6 transporte_sem_garantia_sessao -- W prompt tg-1_executor "olá" --sessao sess-1
+confere "cabeçalho documenta sinal transporte_sem_garantia_sessao" grep -q '6 transporte_sem_garantia_sessao' "$SCRIPT"
 caso "prompt sem texto" 2 uso -- W prompt tg-1_executor
 caso "prompt timeout inválido" 2 uso -- W prompt tg-1_executor "olá" --timeout abc
 caso "prompt timeout acima de 2 h" 2 uso -- W prompt tg-1_executor "olá" --timeout 7200001

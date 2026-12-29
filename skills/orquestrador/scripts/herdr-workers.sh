@@ -12,7 +12,7 @@
 # Códigos:
 #   start   0 iniciado | 1 falhou | 2 uso
 #   prompt  0 entregue/entregue_timeout | 1 erro | 2 uso | 3 nao_confirmado
-#           4 recusado_bloqueado/recusado_sessao_divergente | 5 sumiu | 6 sem_garantia_sessao
+#           4 recusado_bloqueado/recusado_sessao_divergente | 5 sumiu | 6 transporte_sem_garantia_sessao
 #   estado  0 working | 10 idle | 11 blocked | 12 done | 13 sumiu | 14 desconhecido | 2 uso | 1 erro
 #   filhos  0 sem_filhos | 10 com_filhos | 13 sumiu | 2 uso | 1 erro
 #

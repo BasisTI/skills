@@ -35,6 +35,8 @@ cleanup() {
 trap cleanup EXIT
 
 export HOME="$TMP/home"
+export GIT_CONFIG_GLOBAL="$TMP/gitconfig"
+export GIT_CONFIG_NOSYSTEM=1
 export CODEX_HOME="$TMP/codex-home"
 export ORQ_STATE_DIR="$TMP/orq-state"
 export ORQ_COORD="smoke-coord"
