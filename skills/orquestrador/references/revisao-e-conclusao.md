@@ -5,17 +5,17 @@
 Siga `basis-ci-gitlab/references/revisao-da-mr.md` (`qa-adversarial`, severidades reais, `r1` completa / `r≥2` delta, discussões e exceções `config`/`review`).
 
 - **Desenho prévio (opcional):** só para mudanças irreversíveis de arquitetura/schema — 1 nota concisa (`<pasta da US>/desenho.md`) + 1 parecer antes da R1. Demais US vão direto à R1.
-- **Família e pane:** selecione via `scripts/selecionar-alias.py` com **família distinta** de todos os executores do delta. Confira modelo efetivo (`herdr agent read <nome> --source visible` + `--modelo-efetivo-pane`) antes de cada prompt ([harnesses.md](harnesses.md#codex)).
-- **Pré-revisão e registro:** MR alinhada à base, sem discussão resolvível do executor. Registre cada rodada em `orq us revisao` (`--achados 0` se limpa; `--causa-retorno` se devolvida) e `revisao_inicio`/`revisao_fim`. Ao aprovar: `orq recursos gravar <ref> --aprovado <url>=<sha>` e `scripts/registrar-recorrencia.sh --aprovar-pr`. Reutilize panes em R≥2; feche revisor só após aprovação.
+- **Família e pane:** selecione via `orq alias selecionar` com **família distinta** de todos os executores do delta. Confira modelo efetivo (`herdr agent read <nome> --source visible` + `--modelo-efetivo-pane`) antes de cada prompt ([harnesses.md](harnesses.md#codex)).
+- **Pré-revisão e registro:** MR alinhada à base, sem discussão resolvível do executor. Registre cada rodada em `orq us revisao` (`--achados 0` se limpa; `--causa-retorno` se devolvida) e `revisao_inicio`/`revisao_fim`. Ao aprovar: `orq recursos gravar <ref> --aprovado <url>=<sha>` e `orq us pr-aprovar`. Reutilize panes em R≥2; feche revisor só após aprovação.
 
 ## Recorrência técnica e decisões humanas
 
-Registre achados por `(PR, classe)` via `scripts/registrar-recorrencia.sh` (`orq us achado`, padrão `--natureza tecnica`):
+Registre achados por `(PR, classe)` via `orq us achado` (padrão `--natureza tecnica`):
 
 - **1ª ocorrência:** correção pontual; **2ª:** correção da classe com variantes e regressões (`corrigir_classe_com_matriz`).
-- **3ª ocorrência técnica (ou R3 sem convergência):** **troque automaticamente o executor** via `scripts/selecionar-alias.py` (`risco = "recorrencia-tecnica"`, família distinta; registre em `orq us classe-escalar`). **Nunca abra pendência humana engessada de desenho interno.**
+- **3ª ocorrência técnica (ou R3 sem convergência):** **troque automaticamente o executor** via `orq alias selecionar --risco recorrencia-tecnica` (família distinta; registre em `orq us classe-escalar`). **Nunca abra pendência humana engessada de desenho interno.**
 - **Bloqueio pós-escalada:** só após falhar depois da troca (ou sem alternativa autorizada), abra pendência em linguagem de negócio (fatiar US, reduzir escopo ou intervenção manual).
-- **Decisões humanas genuínas:** só escopo, risco aceito, regra de negócio ou autorização (`--natureza decisao_humana`), em 1 lote por `(PR, ciclo, rodada)` via `--fechar-lote-decisao`.
+- **Decisões humanas genuínas:** só escopo, risco aceito, regra de negócio ou autorização (`--natureza decisao_humana`), publicando a pendência via `orq pend abrir` e vinculando via `orq us classe-decisao`.
 
 ## Conflito, Draft, merge e autonomia
 

@@ -20,7 +20,7 @@
 # hostil (o agy lê qualquer arquivo sem aprovação e o build roda o código da
 # worktree, que ele edita sem aprovação no auto e no accept-edits).
 #
-# Feito para `run_in_background` no Claude Code: substitui a espera-onda.sh
+# Feito para `run_in_background` no Claude Code: substitui `orq onda esperar`
 # para o worker agy (ela acordaria a cada diálogo, porque o diálogo deixa o
 # agente `blocked`). Sai também no relatório gravado, como a espera. Não vigia
 # MR nem pendência: a pendência respondida chega pelo aviso do daemon.
