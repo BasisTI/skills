@@ -62,7 +62,7 @@ spec:
   syncPolicy:
     automated:
       prune: true
-      selfHeal: false
+      selfHeal: true
     syncOptions:
       - CreateNamespace=true
 ```
@@ -116,8 +116,9 @@ Padrão atual identity-hub: A — production overlay pinned manualmente, image u
 # Ver Application
 kubectl -n argocd get application <app>-<env> -o yaml
 
-# Ver últimos events do Image Updater
-kubectl -n argocd logs deploy/argocd-image-updater --tail=100 | grep <app>
+# Ver últimos events do Image Updater (o filtro por label funciona para Deployment e pods)
+kubectl -n argocd logs -l app.kubernetes.io/name=argocd-image-updater --tail=100 | grep <app>
+# Deployment: argocd-image-updater-controller
 
 # Forçar sync
 argocd app sync <app>-<env>
@@ -136,6 +137,6 @@ pelo Image Updater, que você não conhece (esse SHA nunca aparece em
 - **Tag `latest` em produção** — Image Updater não consegue ordenar; deploy não-determinístico
 - **Regex muito permissiva** (`.*`) — pode pegar tags de teste, hot-fix, anything → deploy de coisa não-validada
 - **`write-back-method: argocd`** (anotação direta na Application) — não atualiza o repo de manifests; `git pull && kustomize build` localmente mostra estado inconsistente
-- **`automated.selfHeal: true`** sem cuidado — desfaz mudanças manuais legítimas (ex: scale 0 pra manutenção). Padrão Basis: `selfHeal: false`
+- **`automated.selfHeal: false` permanente** — padrão Basis é `selfHeal: true`; desligar (`selfHeal: false`) só temporariamente para debugar ou testar configurações antes de aplicar no Git
 - **Branch `develop` em vez de `main` para write-back** — depende do projeto, mas precisa bater com o que ArgoCD lê em `targetRevision: HEAD`
 - **CalVer sem `Seq`** (`YYYY.MM.DD`) — colisão em múltiplos builds no mesmo dia, push é rejeitado ou sobrescreve

@@ -45,11 +45,10 @@ spring:
   cloud:
     stream:
       rabbit:
-        bindings:
-          default:
-            consumer:
-              bind-queue: false       # main exchange→main queue: K8s
-              auto-bind-dlq: false    # DLX/DLQ/binding: K8s
+        default:
+          consumer:
+            bind-queue: false       # main exchange→main queue: K8s
+            auto-bind-dlq: false    # DLX/DLQ/binding: K8s
 ```
 
 Vantagens:
@@ -68,11 +67,10 @@ spring:
   cloud:
     stream:
       rabbit:
-        bindings:
-          default:
-            consumer:
-              bind-queue: true        # main exchange→main queue: SCS
-              auto-bind-dlq: true     # DLX/DLQ/binding: SCS
+        default:
+          consumer:
+            bind-queue: true        # main exchange→main queue: SCS
+            auto-bind-dlq: true     # DLX/DLQ/binding: SCS
 ```
 
 Defaults SCS quando `auto-bind-dlq: true`:

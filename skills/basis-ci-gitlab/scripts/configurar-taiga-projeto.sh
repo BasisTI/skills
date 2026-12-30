@@ -2,7 +2,7 @@
 # Prepara o board de um projeto no Taiga para o fluxo da story desta skill:
 # o status opcional `Waiting for deployment` e os campos
 # customizados de User Story que guardam o registro de início e o de teste
-# (references/taiga-mcp.md).
+# (references/taiga.md).
 #
 # Por padrão SÓ MOSTRA o plano. Grava apenas com --apply.
 #

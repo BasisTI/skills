@@ -31,7 +31,7 @@ relatório e nos comentários (ver "A MR se cita pelo link" na `SKILL.md`).
 segunda MR aberta para a mesma story divide a revisão e os comentários de evidência em dois
 lugares. `glab mr list --source-branch TG-xx` lista as abertas; MR já mergeada não se retoma
 (ver [`worktree.md`](worktree.md#retomar)). Story bloqueada chega aqui já desbloqueada:
-o desbloqueio é o começo da rodada ([`taiga-mcp.md`](taiga-mcp.md#retomar-story-bloqueada)).
+o desbloqueio é o começo da rodada ([`taiga.md`](taiga.md#retomar-story-bloqueada)).
 
 ## 2. Vincular a pipeline ao SHA revisado
 
@@ -128,7 +128,7 @@ pré-condição pendente, ela fica em Draft com `Mesclar depois de …` na prime
 
 **Interrompida** — a **mesma causa** aparece em 3 tentativas registradas, ou há um
 impedimento externo: acesso, ambiente, dúvida de especificação, dependência de story não
-mergeada ([`taiga-mcp.md`](taiga-mcp.md#a-story-pode-começar)). Uma correção que revela uma
+mergeada ([`taiga.md`](taiga.md#a-story-pode-começar)). Uma correção que revela uma
 falha **nova** é progresso, não repetição. A contagem é por causa, no total da rodada: causas
 que se alternam (A, B, A, B, A) fecham 3 tentativas de A e interrompem. Registro de bloqueio
 (`is_blocked` + `blocked_note` com a causa, pela API); status continua `In progress` — ou o
@@ -138,7 +138,7 @@ para a rodada que não chegou a nenhum dos dois desfechos por falha do próprio 
 (sessão caiu, ferramenta indisponível no meio do ciclo).
 
 As transições deste passo seguem a autorização de
-[`taiga-mcp.md`](taiga-mcp.md#atualizar-o-status): pacote do orquestrador que as liste, ou
+[`taiga.md`](taiga.md#atualizar-o-status): pacote do orquestrador que as liste, ou
 confirmação de quem pediu.
 
 ## Antes de devolver
@@ -213,6 +213,6 @@ commits locais) e se o registro de início foi feito.
 O agente **para**. A revisão é outra rodada, de outro agente, com o `qa-adversarial`
 ([`revisao-da-mr.md`](revisao-da-mr.md)); o merge segue a política do projeto ou do coordenador. As transições seguintes — `Ready for test`,
 `Waiting for deployment`, `Done` — são do orquestrador ou de quem acompanha, pelos critérios
-de [`taiga-mcp.md`](taiga-mcp.md) e pela [cadeia de entrega](cadeia-de-entrega.md). Se a
+de [`taiga.md`](taiga.md) e pela [cadeia de entrega](cadeia-de-entrega.md). Se a
 revisão pedir mudança com a MR ainda aberta, a próxima rodada retoma o mesmo worktree e a
 mesma MR.

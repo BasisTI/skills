@@ -171,8 +171,6 @@ secretGenerator:
 ```yaml
 - name: SPRING_DATA_REDIS_HOST
   value: "<app>-redis.<app-ns>.svc.cluster.local"
-- name: SPRING_DATA_REDIS_PORT
-  value: "6379"
 - name: SPRING_DATA_REDIS_PASSWORD
   valueFrom:
     secretKeyRef:

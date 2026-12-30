@@ -183,6 +183,13 @@ Os defaults do Spring Boot (`localhost:5672`, `guest`/`guest`, vhost `/`) são e
 
 Em dev o **SCS é dono da topologia** (`declare-exchange`/`bind-queue`/`auto-bind-dlq` em `true`), ao contrário de prod, onde os CRDs do operator são donos. Ver [`scs-rabbitmq.md`](scs-rabbitmq.md).
 
+### Usuários Postgres (dev vs staging/prod)
+
+Em dev local, conectar com `<app>` (o `POSTGRES_USER` do compose) é suficiente na maioria dos
+projetos. Quando precisar replicar prod/staging (ou testar RLS em app multi-tenant), crie em
+`init.sql` os dois usuários seguindo os sufixos padrão do Zalando Postgres: `<app>_owner`
+(Flyway/migrations) e `<app>_writer` (aplicação em runtime).
+
 ### Anti-padrões no `application-dev.yml`
 
 - **Apontar para infra compartilhada/remota** (banco de homologação, Keycloak do SSO) com credencial real no arquivo. Além de virar segredo versionado, quebra o "clone e roda" e faz um dev derrubar o ambiente do outro. `dev` = compose local, sempre.
@@ -197,4 +204,8 @@ docker compose up -d              # aguarda healthchecks
 ./mvnw spring-boot:run -Dspring-boot.run.profiles=dev
 ```
 
-O `spring-boot-docker-compose` (que sobe o compose junto com a app) é opcional e não é o padrão: ele amarra o ciclo de vida do Keycloak/Postgres ao restart da app, o que atrapalha em desenvolvimento com hot reload. Se for usado, deixar `spring.docker.compose.enabled: false` no `application-dev.yml` por padrão.
+Não adicione `spring-boot-docker-compose` ao classpath: além de amarrar o ciclo de vida do
+compose ao restart da app, ele publica um `JdbcConnectionDetails` que sobrescreve
+`spring.datasource.*` (mascarando erros de configuração e impedindo testar roles separadas).
+Manter a dependência com `spring.docker.compose.enabled: false` apenas adiciona uma dependência
+inútil.

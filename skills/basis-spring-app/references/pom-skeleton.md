@@ -1,6 +1,6 @@
 # pom.xml: skeleton multi-módulo Basis
 
-Template padrão pra um app Basis com Maven multi-módulo, Spring Boot 4.2, Modulith, Jib pra imagens, frontend-maven-plugin opcional.
+Template padrão pra um app Basis com Maven multi-módulo, Spring Boot (estável mais recente; referência atual: 4.2.1), Modulith (2.2.1), Jib pra imagens, frontend-maven-plugin opcional. As versões evoluem — confirme a última estável ao criar projeto novo.
 
 ## Parent pom (raiz do repo)
 
@@ -12,7 +12,7 @@ Template padrão pra um app Basis com Maven multi-módulo, Spring Boot 4.2, Modu
     <parent>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-parent</artifactId>
-        <version>4.2.0</version>
+        <version>4.2.1</version>
         <relativePath/>
     </parent>
 
@@ -29,7 +29,7 @@ Template padrão pra um app Basis com Maven multi-módulo, Spring Boot 4.2, Modu
 
     <properties>
         <java.version>25</java.version>
-        <spring-modulith.version>2.2.0</spring-modulith.version>
+        <spring-modulith.version>2.2.1</spring-modulith.version>
         <spring-cloud.version>2026.0.0</spring-cloud.version>
         <node.version>v24.14.0</node.version>   <!-- opcional, se usar frontend-maven-plugin -->
     </properties>

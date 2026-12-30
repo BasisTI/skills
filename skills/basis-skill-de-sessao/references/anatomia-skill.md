@@ -68,8 +68,8 @@ scripts/coletar-evidencia.sh <args>
 
 ### 5. Corrija na camada certa
 
-<Objeto vivo estanca; manifesto permanece. Atenção ao selfHeal do ArgoCD: em produção
-está true e reverte o patch em minutos; em staging está false e o patch mascara.>
+<Objeto vivo estanca; manifesto permanece. Padrão do ArgoCD é selfHeal: true (reverte
+patch em minutos); selfHeal: false é temporário para debug/testes antes de aplicar no Git.>
 
 ### 6. Verifique contra o sintoma relatado
 
