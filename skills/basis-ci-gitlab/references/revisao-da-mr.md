@@ -10,8 +10,8 @@ ou do coordenador (a `[autonomia]` da skill `orquestrador`): merge humano por pa
 automático só na `develop` e só com as condições no head. O revisor nunca mescla.
 
 Story com a tag `config` não passa por esta revisão
-([`taiga-mcp.md`](taiga-mcp.md#mudança-de-configuração-tag-config)). Código que já foi mergeado sem esta revisão se revisa numa story com a tag `review`
-([`taiga-mcp.md`](taiga-mcp.md#revisão-global-tag-review)).
+([`taiga.md`](taiga.md#mudança-de-configuração-tag-config)). Código que já foi mergeado sem esta revisão se revisa numa story com a tag `review`
+([`taiga.md`](taiga.md#revisão-global-tag-review)).
 
 ## 1. Lançar o revisor
 
@@ -26,7 +26,7 @@ opencode), versionado em `agents/qa-adversarial.md` do `BasisTI/skills`. Se o ha
 
 O pacote do revisor:
 
-- a story (`taiga_stories_get`): os critérios de aceite são o que a MR precisa cumprir;
+- a story (`taiga story get <ref>`): os critérios de aceite são o que a MR precisa cumprir;
 - o link da MR e o relatório de devolução, com as evidências e as suspeitas de falso
   positivo do Sonar;
 - o worktree da story, para ler e rodar testes; o diff é `origin/develop...TG-xx`;
@@ -150,7 +150,7 @@ Draft e mescla por conta própria (a !507). Cerca de 8 ocorrências em 7 sessõe
 como no passo 1). Mergeada mesmo assim, a correção vai numa rodada nova, com worktree e MR
 novos ([`worktree.md`](worktree.md#retomar)), mediante confirmação de quem pediu.
 
-As transições seguem a autorização de [`taiga-mcp.md`](taiga-mcp.md#atualizar-o-status).
+As transições seguem a autorização de [`taiga.md`](taiga.md#atualizar-o-status).
 
 ## 4. O relatório da revisão
 

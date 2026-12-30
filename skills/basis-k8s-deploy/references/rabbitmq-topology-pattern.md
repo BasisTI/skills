@@ -203,11 +203,10 @@ spring:
   cloud:
     stream:
       rabbit:
-        bindings:
-          default:
-            consumer:
-              bind-queue: false      # K8s já fez o binding main-exchange→main-queue
-              auto-bind-dlq: false   # K8s já fez DLX, DLQ e binding
+        default:
+          consumer:
+            bind-queue: false      # K8s já fez o binding main-exchange→main-queue
+            auto-bind-dlq: false   # K8s já fez DLX, DLQ e binding
 ```
 
 A app só consome de `<destination>.<group>` que já existe.

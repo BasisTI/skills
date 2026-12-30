@@ -99,7 +99,7 @@ igual:
 
 ```css
 @import "tailwindcss";
-@plugin "daisyui";
+@plugin "daisyui" { themes: false; }   /* tira do bundle os temas embutidos */
 @plugin "daisyui/theme" {
   name: "basis-publico";
   default: true;

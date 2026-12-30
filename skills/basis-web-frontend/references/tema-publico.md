@@ -24,12 +24,12 @@ Na dúvida, decida pelo **endereço**: se o host resolve de fora e não exige cr
 
 ```css
 @theme {
-  --color-basis-navy:        #071A2E;  /* fundo do cabeçalho e do hero */
-  --color-basis-blue:        #0A2E5C;  /* azul institucional, superfícies secundárias */
-  --color-basis-orange:      #F68B1F;  /* destaque: traço, preenchimento, foco */
-  --color-basis-orange-dark: #B35A00;  /* o laranja que pode virar TEXTO sobre branco */
-  --color-basis-ink:         #2B3944;  /* texto principal */
-  --color-basis-ink-muted:   #616C74;  /* texto secundário */
+  --color-basis-navy:          #071A2E;  /* fundo do cabeçalho e do hero */
+  --color-basis-blue:          #0A2E5C;  /* azul institucional, superfícies secundárias */
+  --color-basis-laranja:       #F68B1F;  /* destaque: traço, preenchimento, foco */
+  --color-basis-laranja-dark:  #B35A00;  /* o laranja que pode virar TEXTO sobre branco */
+  --color-basis-ink:           #2B3944;  /* texto principal */
+  --color-basis-ink-muted:     #616C74;  /* texto secundário */
 }
 ```
 
@@ -44,7 +44,7 @@ igual aqui; o que muda é o conteúdo do tema, não o hábito.
 
 ```css
 @import "tailwindcss";
-@plugin "daisyui";
+@plugin "daisyui" { themes: false; }   /* tira do bundle os temas embutidos */
 @plugin "daisyui/theme" {
   name: "basis-publico";
   default: true;

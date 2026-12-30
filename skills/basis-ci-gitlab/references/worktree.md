@@ -31,7 +31,7 @@ está aberta. Empilhar — trazer a branch da outra story para a `TG-xx` — faz
 `develop` carregar o diff das duas até a primeira ser mergeada, e a revisão da segunda
 passa a depender da primeira; apontar a MR para a branch da outra story tira dela o
 `check-quality`, que só roda com destino `develop`. Por isso é decisão de quem pediu. O
-executor para no impedimento ([`taiga-mcp.md`](taiga-mcp.md#a-story-pode-começar)); se
+executor para no impedimento ([`taiga.md`](taiga.md#a-story-pode-começar)); se
 quem pediu decidir empilhar, a descrição da MR diz qual MR precisa ser mergeada antes.
 
 **O `wt` não muda o diretório do shell do agente.** Sem a integração de shell ativa — o caso
@@ -164,7 +164,7 @@ continuar em cima deles reabre a branch apagada e traz de novo conteúdo que já
 
 Um orquestrador pode preparar worktrees de antemão, para várias stories, antes de qualquer
 agente começar. Isso é preparação. A story começa quando o executor faz o **registro de
-início** (ver [`taiga-mcp.md`](taiga-mcp.md)) — e é esse registro, não a existência do
+início** (ver [`taiga.md`](taiga.md)) — e é esse registro, não a existência do
 worktree, que a auditoria de status consulta.
 
 ## Remover

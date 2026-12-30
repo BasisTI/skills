@@ -6,8 +6,8 @@ que não avaliou nada.
 
 ## Bootstrap: o projeto precisa existir antes da primeira MR
 
-O `check-quality` só roda em evento de merge request. Consequência: **a primeira análise de
-qualquer projeto é sempre uma análise de pull request.**
+Na primeira MR de um projeto recém-integrado, o `check-quality` dispara uma análise de pull
+request antes de existir análise de branch.
 
 E o plugin de branch valida a branch base **antes** de o servidor auto-provisionar o
 projeto. A análise morre, e o projeto sequer chega a ser criado:
@@ -91,10 +91,10 @@ sonar api GET "/api/project_analyses/search?project=<chave>"
 
 Uma análise só na lista significa que o verde não tem conteúdo.
 
-**Problema estrutural conhecido, ainda em aberto:** como `check-quality` só roda em evento
-de MR, a branch `main` de projetos existentes não recebe análise nova. O período de new code
-(`PREVIOUS_VERSION`) ancora em dados cada vez mais velhos. A correção proposta — um job
-`sonar-develop` no template — ainda não foi implementada.
+Nos templates atuais do `ci-templates`, a análise de branch no SonarQube roda também em
+`develop` e `main` (e por agendamento com `SONAR_FULL_SCAN=true`), mantendo o período de
+*new code* atualizado. Em projetos presos em `ref` antigo que só rodam `check-quality` em MR,
+a branch base pode ficar sem análise nova até atualizar o `ref`.
 
 ## Invocar o scanner: coordenadas, não prefixo
 

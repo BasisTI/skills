@@ -17,7 +17,7 @@ Três categorias escapam, e as três aparecem em ambiente nosso:
 dois, e a verificação é `rolsuper = f` no `pg_roles`, não a leitura do `CREATE ROLE`.
 
 ```sql
-SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname IN ('<app>', '<app>_app');
+SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname IN ('<app>_owner', '<app>_writer');
 ```
 
 ## Ler o estado real das tabelas
@@ -216,13 +216,13 @@ RLS filtra linha; `GRANT` autoriza a operação. São ortogonais, e uma role sem
 Na baseline, uma vez:
 
 ```sql
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO <app>_app;
-GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO <app>_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO <app>_writer;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO <app>_writer;
 
-ALTER DEFAULT PRIVILEGES FOR ROLE <app> IN SCHEMA public
-    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO <app>_app;
-ALTER DEFAULT PRIVILEGES FOR ROLE <app> IN SCHEMA public
-    GRANT USAGE, SELECT ON SEQUENCES TO <app>_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE <app>_owner IN SCHEMA public
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO <app>_writer;
+ALTER DEFAULT PRIVILEGES FOR ROLE <app>_owner IN SCHEMA public
+    GRANT USAGE, SELECT ON SEQUENCES TO <app>_writer;
 ```
 
 `ALTER DEFAULT PRIVILEGES` vale só para objetos criados **depois**, e só para os criados

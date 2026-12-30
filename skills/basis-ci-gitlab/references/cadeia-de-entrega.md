@@ -1,7 +1,7 @@
 # A cadeia de entrega: da MR à versão em execução
 
 "Staging roda a versão" e "produção roda a versão" são os critérios que movem a story para
-`Ready for test` e `Done` (ver [`taiga-mcp.md`](taiga-mcp.md)). Esta página diz como provar
+`Ready for test` e `Done` (ver [`taiga.md`](taiga.md)). Esta página diz como provar
 cada um, elo por elo, a partir de fontes verificáveis.
 
 ## Por que os commits da branch não provam nada
