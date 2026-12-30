@@ -104,7 +104,7 @@ falha com `Project ... not found or access denied`).
 | `check-quality` | check | MR com destino `develop` |
 | `check-flyway-migrations` | check | MR que toca `db/migration/` (`v1.22.0+`) |
 | `publish-develop` | build | push em `develop` |
-| `sonar-branch-develop` / `sonar-branch-full` | pre-prod / check | push em `develop` / agendamento `SONAR_FULL_SCAN=true` |
+| `sonar-branch-develop` / `sonar-branch-full` | pre-prod / check | análise de branch na `develop` e na `main` / agendamento `SONAR_FULL_SCAN=true` |
 | `security-check` | check | agendamento semanal `SECURITY_SCAN=true` (OWASP Dependency-Check) |
 | `check-images-ready` | pre-prod | MR `develop`→`main` e push em `main` |
 | `promote-production` | promote | push em `main` |
@@ -118,7 +118,7 @@ falha com `Project ... not found or access denied`).
 - **Variáveis CI/CD:** `EXTERNAL_REGISTRY_URL`, `EXTERNAL_REGISTRY_USER`,
   `EXTERNAL_REGISTRY_PASSWORD`, `SONAR_HOST`, `SONAR_TOKEN`, `GITLAB_STATUS_TOKEN`, runner tag
   `dagger`, e opcionalmente `NVD_API_KEY` (obrigatória no job agendado `security-check`).
-- **Merge durante `publish-develop`:** a partir de `ci-templates` `v1.23.0` (`v1.23.1` com retry
+- <a id="merge-durante-o-publish-develop"></a>**Merge durante `publish-develop`:** a partir de `ci-templates` `v1.23.0` (`v1.23.1` com retry
   de lock), o bump reaplica sobre o head remoto da `develop`, tornando seguro mesclar outra MR
   em paralelo. Em `ref` anterior, aguarde o bump antes do próximo merge.
 - Schema completo, `extra-trigger-paths`, template anotado e `security-check`:

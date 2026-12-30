@@ -56,6 +56,9 @@ stages:
 | `check-quality` | check | `$CI_MERGE_REQUEST_TARGET_BRANCH_NAME == 'develop'` |
 | `check-flyway-migrations` | check | MR com mudança em `**/db/migration/**/*`, qualquer destino, a partir do `ref` `v1.22.0`; pula com aviso se o módulo não expõe a função, reprova se o módulo não carrega |
 | `publish-develop` | build | `$CI_COMMIT_BRANCH == 'develop'` |
+| `sonar-branch-develop` | pre-prod | push em `develop` (após `publish-develop`; análise de branch também na `main`) |
+| `sonar-branch-full` | check | agendamento com `SONAR_FULL_SCAN=true` |
+| `security-check` | check | agendamento semanal com `SECURITY_SCAN=true` (OWASP Dependency-Check) |
 | `check-images-ready` | pre-prod | MR develop→main **e** push em `main` |
 | `promote-production` | promote | push em `main` |
 

@@ -161,8 +161,8 @@ Quando a imagem foi promovida e a versão não subiu em produção, o log do Ima
 se ele viu a tag:
 
 ```bash
-kubectl -n argocd logs deploy/argocd-image-updater-controller \
-  -l app.kubernetes.io/name=argocd-image-updater --tail=100
+# Deployment: argocd-image-updater-controller (o filtro por label funciona para Deployment e pods)
+kubectl -n argocd logs -l app.kubernetes.io/name=argocd-image-updater --tail=100
 ```
 
 No contexto de produção. Se ele não menciona a aplicação, o problema está antes: ou a tag

@@ -25,7 +25,7 @@ como pronta não pode estar em Draft ([regra](revisao-da-mr.md#pronta-não-convi
 a MR depende de algo ainda não cumprido, abra a descrição com `Mesclar depois de <o quê>`.
 
 Guarde a URL que o `glab mr create` imprime: é ela, com `<projeto>!<iid>` como texto do link (nunca `!N` sozinho), que vai na resposta, no
-relatório e nos comentários (ver "A MR se cita pelo link" na `SKILL.md`).
+relatório e nos comentários (ver §1 da `SKILL.md`).
 
 **Retomada:** se há MR `TG-xx` **aberta**, a rodada continua nela — só `git push`. Uma
 segunda MR aberta para a mesma story divide a revisão e os comentários de evidência em dois

@@ -47,11 +47,11 @@ story é reaberta depois de uma entrega, quem reabre volta `Testado em staging` 
 
 ### Gravar e ler campos customizados / bloqueio
 
-Use a CLI `taiga` (incluindo `taiga api` quando precisar ler/atualizar `custom-attributes-values`,
-`assigned_users` ou `is_blocked` com `version` otimista). Regras em toda escrita:
+Use os subcomandos nativos da CLI `taiga`: `taiga story field` para campos customizados e
+`taiga story update` (`--add-assignee`, `--block`, `--unblock`) para responsáveis e bloqueio.
+Reserve `taiga api` como fallback quando precisar operar direto no endpoint REST (nesse caso,
+leia o `version` antes de gravar e envie o dicionário inteiro em `custom-attributes-values`).
 
-- **Leia o `version` antes de gravar e envie o dicionário inteiro** em `custom-attributes-values`
-  (mandar só uma chave arrisca apagar as demais).
 - **Confira relendo depois** (`taiga story get <ref>`).
 - **Projeto sem os campos definidos:** reporte e pergunte antes de criar com
   `scripts/configurar-taiga-projeto.sh <project_id>` (exige `admin_project_values`; rode sem
@@ -117,7 +117,7 @@ publica o relatório num comentário da story (`taiga story comment <ref> --body
   reporte "entregue por TG-yy, a confirmar".
 - **Auditoria reporta, não move sozinha:** informe status atual, esperado e evidências.
 
-### Atualizar o status e autorização
+### Atualizar o status
 
 ```sh
 taiga story update <ref> --project <slug> --status "Ready for test" --dry-run
