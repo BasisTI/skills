@@ -1,6 +1,7 @@
 #!/bin/bash
-# Lança, aciona e consulta workers do Herdr (references/ondas-e-despacho.md,
-# references/acompanhamento-e-central.md). Saída: sempre um JSON numa linha só.
+# Wrapper de compatibilidade legada para o `herdr` TUI (usado apenas por
+# `orq despacho` em modo TUI). Agentes coordenadores devem usar `orq worker *`
+# diretamente (suporta `herdr` TUI e `hc`/`herdr-app`). Saída: sempre um JSON numa linha só.
 #
 # Uso:
 #   herdr-workers.sh start  --kind <harness> [--timeout <ms>] <nome>=<pane>... [-- <args...>]

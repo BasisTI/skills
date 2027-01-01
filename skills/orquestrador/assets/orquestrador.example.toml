@@ -139,7 +139,7 @@ glab_config_dir = "/home/<usuario>/.config/glab-agentes/executor"
 glab_config_dir = "/home/<usuario>/.config/glab-agentes/revisor"
 
 [ambientes.local]
-runtime = "herdr"
+runtime = "herdr-core" # ou "herdr" (TUI legado)
 permissoes_verificadas = false
 qa_adversarial_modo = "nativo" # ou "arquivo", com autorização explícita
 

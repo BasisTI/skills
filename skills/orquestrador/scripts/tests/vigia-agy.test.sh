@@ -1,8 +1,9 @@
 #!/bin/bash
-# Teste do vigia-agy.sh (e do vigia_agy_classificar.py) com herdr falso no PATH.
-# Nenhum comando age sobre pane ou agente reais: o fake lê a tela de um arquivo e
-# registra as teclas enviadas, e o teste confere que o vigia só envia Enter
-# quando deve. Os casos "para" incluem os ataques da revisão do PR skills#88,
+# Teste do vigia-agy.sh (e do vigia_agy_classificar.py) com `orq` falso no PATH.
+# Nenhum comando age sobre pane/terminal ou agente reais: o fake simula
+# `orq worker estado|ler|tecla` lendo a tela de um arquivo e registrando as
+# teclas enviadas, e o teste confere que o vigia só envia `enter` quando deve.
+# Os casos "para" incluem os ataques da revisão do PR skills#88,
 # que aprovavam comandos que apagavam ou executavam na primeira versão.
 # Uso: bash scripts/tests/vigia-agy.test.sh   (de qualquer shell, inclusive zsh)
 set -uo pipefail
@@ -16,39 +17,66 @@ trap 'rm -rf -- "$RAIZ"' EXIT
 BIN="$RAIZ/bin"; EST="$RAIZ/estado"
 mkdir -p "$BIN" "$EST"
 
-# herdr falso:
-#   agent get <a>     estado em $EST/st (working|idle|blocked|done|sumido|falha)
-#   pane read <pane>  imprime $EST/tela (ausente = tela vazia)
-#   pane send-keys    grava a tecla em $EST/keys; com $EST/send.falha sai 1; com
-#                     $EST/tela.fixa a tela não muda; senão troca a tela por
-#                     $EST/tela.depois (ou a apaga) e, com $EST/cria.relatorio,
-#                     grava o relatório cujo caminho está nele.
-cat >"$BIN/herdr" <<'F'
+# orq falso (abstrai herdr TUI e hc/herdr-app via `orq worker *`):
+#   worker estado ... <ag>  estado em $EST/st (working|idle|blocked|done|error|sumido|uso|falha)
+#   worker ler ... <ag>     imprime JSON com $EST/tela em .dados.texto (ausente = tela vazia)
+#   worker tecla ... <ag> <tecla> grava a tecla em $EST/keys; com $EST/send.falha sai 1; com
+#                           $EST/tela.fixa a tela não muda; senão troca a tela por
+#                           $EST/tela.depois (ou a apaga) e, com $EST/cria.relatorio,
+#                           grava o relatório cujo caminho está nele.
+cat >"$BIN/orq" <<'F'
 #!/bin/bash
-echo "$*" >>"$FAKE_EST/herdr.args"
-case "$1 $2" in
-  "agent get")
+echo "$*" >>"$FAKE_EST/orq.args"
+[ "${1:-}" = "worker" ] || exit 9
+sub="${2:-}"; shift 2
+pos=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --backend|--onda|--fonte|--linhas|--timeout|--output) shift 2 ;;
+    --filhos|--forcar) shift ;;
+    *) pos+=("$1"); shift ;;
+  esac
+done
+ag="${pos[0]:-}"
+case "$sub" in
+  estado)
     st=$(cat "$FAKE_EST/st" 2>/dev/null || echo sumido)
     case "$st" in
-      sumido) echo '{"error":{"code":"agent_not_found","message":"x"}}' >&2; exit 1 ;;
-      falha) echo 'herdr: socket indisponível' >&2; exit 1 ;;
-      *) printf '{"id":"cli:agent:get","result":{"agent":{"name":"%s","pane_id":"w9:pZ","agent_status":"%s"}}}\n' "$3" "$st" ;;
+      sumido)
+        printf '{"ok":false,"sinal":"sumiu","resumo":"worker %s não encontrado","worker":{"nome":"%s","estado":"sumiu"}}\n' "$ag" "$ag"
+        exit 3 ;;
+      uso)
+        printf '{"ok":false,"sinal":"backend_indefinido","resumo":"backend_indefinido simulado","erro":{"codigo":"backend_indefinido","mensagem":"backend_indefinido simulado"}}\n'
+        exit 2 ;;
+      falha)
+        printf '{"ok":false,"sinal":"erro_backend","resumo":"socket indisponível"}\n'
+        exit 1 ;;
+      *)
+        printf '{"ok":true,"sinal":"ok","backend":"hc","worker":{"nome":"%s","id":"t9","estado":"%s"}}\n' "$ag" "$st"
+        exit 0 ;;
     esac ;;
-  "pane read")
-    [ "$(cat "$FAKE_EST/st" 2>/dev/null)" = falha ] && exit 1
-    cat "$FAKE_EST/tela" 2>/dev/null; exit 0 ;;
-  "pane send-keys")
-    [ -e "$FAKE_EST/send.falha" ] && exit 1
-    echo "$4" >>"$FAKE_EST/keys"
-    [ -e "$FAKE_EST/tela.fixa" ] && exit 0
+  ler)
+    st=$(cat "$FAKE_EST/st" 2>/dev/null || echo sumido)
+    [ "$st" = falha ] && { printf '{"ok":false,"sinal":"erro_backend"}\n'; exit 1; }
+    [ "$st" = sumido ] && { printf '{"ok":false,"sinal":"sumiu"}\n'; exit 3; }
+    txt=""
+    [ -f "$FAKE_EST/tela" ] && txt=$(cat "$FAKE_EST/tela")
+    jq -cn --arg nome "$ag" --arg texto "$txt" \
+      '{ok:true,sinal:"ok",backend:"hc",worker:{nome:$nome,id:"t9"},dados:{fonte:"visivel",texto:$texto,incompleto:false}}'
+    exit 0 ;;
+  tecla)
+    [ -e "$FAKE_EST/send.falha" ] && { printf '{"ok":false,"sinal":"erro_backend"}\n'; exit 1; }
+    echo "${pos[1]:-}" >>"$FAKE_EST/keys"
+    [ -e "$FAKE_EST/tela.fixa" ] && { printf '{"ok":true,"sinal":"ok"}\n'; exit 0; }
     if [ -e "$FAKE_EST/tela.depois" ]; then mv "$FAKE_EST/tela.depois" "$FAKE_EST/tela"; else rm -f "$FAKE_EST/tela"; fi
     [ -e "$FAKE_EST/cria.relatorio" ] && echo ok >"$(cat "$FAKE_EST/cria.relatorio")"
+    printf '{"ok":true,"sinal":"ok"}\n'
     exit 0 ;;
   *) exit 9 ;;
 esac
 F
-chmod +x "$BIN/herdr"
-export PATH="$BIN:$PATH" FAKE_EST="$EST"
+chmod +x "$BIN/orq"
+export PATH="$BIN:$PATH" ORQ_BIN="$BIN/orq" FAKE_EST="$EST"
 
 falhas=0
 ok() { printf 'ok   %s\n' "$1"; }
@@ -131,6 +159,9 @@ aprova=(
   "cat src/main/resources/application.yml 2>/dev/null"
   "cat $WT/src/A.java"
   "herdr agent get coord-x"
+  "orq worker estado tg-1_executor"
+  "orq worker estado --backend hc --onda 42 --filhos tg-1_executor"
+  "orq worker capacidades --backend hc"
   "grep -rn 'th:' src/main/resources/templates | wc -l"
   "ls -la"
   "cd src && ls"
@@ -235,6 +266,12 @@ para=(
   "taiga story comment 1 --body x"
   "sonar issues list -p x --url http://evil"
   "herdr pane send-keys w1:p1 Enter"
+  "orq worker enviar tg-1_executor oi"
+  "orq worker tecla tg-1_executor enter"
+  "orq worker abrir tg-1_executor --harness claude"
+  "orq worker fechar tg-1_executor"
+  "orq worker ler tg-1_executor"
+  "orq worker estado tg-1_executor --flag-desconhecida"
   # segredos e caminhos
   "cat .env"
   "cat .ENV"
@@ -672,9 +709,10 @@ if bash "$SCRIPT" --classificar "cat $WT/a" >/dev/null 2>&1; then erro "caminho 
 limpar; echo working >"$EST/st"
 tela_dialogo 1 "git status --short"
 echo "$REL" >"$EST/cria.relatorio"
-roda --limite-s 30
-if [ "$RC" -eq 0 ] && grep -q 'sinal=relatorio' <<<"$SAIDA" && [ "$(cat "$EST/keys")" = "Enter" ] &&
-   grep -q $'\taprovado\tgit status --short\t' "$LOG"; then ok "aprova uma vez, registra e sai no relatório"; else erro "aprovação+relatório: rc=$RC saida=$SAIDA keys=$(cat "$EST/keys" 2>/dev/null)"; fi
+roda --limite-s 30 --backend hc --onda 42
+if [ "$RC" -eq 0 ] && grep -q 'sinal=relatorio' <<<"$SAIDA" && [ "$(cat "$EST/keys")" = "enter" ] &&
+   grep -q -- '--backend hc --onda 42' "$EST/orq.args" &&
+   grep -q $'\taprovado\tgit status --short\t' "$LOG"; then ok "aprova uma vez via orq worker (--backend hc --onda 42), registra e sai no relatório"; else erro "aprovação+relatório: rc=$RC saida=$SAIDA keys=$(cat "$EST/keys" 2>/dev/null)"; fi
 
 # --- 2b. os casos do revisor da TG-408 passam pelo laço com --identidade ---------------
 for c in "GLAB_CONFIG_DIR=$ID glab api user" "node $TMPUS/probe.mjs" "mv $ESC/.relatorio.md.tmp $ESC/relatorio.md" "(node $TMPUS/probe.mjs || true)"; do
@@ -682,7 +720,7 @@ for c in "GLAB_CONFIG_DIR=$ID glab api user" "node $TMPUS/probe.mjs" "mv $ESC/.r
   tela_dialogo 1 "$c"
   echo "$REL" >"$EST/cria.relatorio"
   roda --limite-s 30
-  if [ "$RC" -eq 0 ] && [ "$(cat "$EST/keys")" = "Enter" ] && grep -qF "aprovado	$c	" "$LOG"; then ok "laço aprova: ${c:0:60}"; else erro "laço aprova $c: rc=$RC saida=$SAIDA"; fi
+  if [ "$RC" -eq 0 ] && [ "$(cat "$EST/keys")" = "enter" ] && grep -qF "aprovado	$c	" "$LOG"; then ok "laço aprova: ${c:0:60}"; else erro "laço aprova $c: rc=$RC saida=$SAIDA"; fi
 done
 limpar; echo blocked >"$EST/st"
 tela_dialogo 1 "GLAB_CONFIG_DIR=$OUTRO_ID glab api user"
@@ -694,7 +732,7 @@ for c in "glab mr note 38 -m 'Revisão r2: sem bloqueantes.'" "glab mr update 38
   tela_dialogo 1 "$c"
   echo "$REL" >"$EST/cria.relatorio"
   roda --limite-s 30 --mr-iid 38
-  if [ "$RC" -eq 0 ] && [ "$(cat "$EST/keys")" = "Enter" ] && grep -qF "aprovado	$c	" "$LOG"; then ok "laço com --mr-iid aprova: ${c:0:60}"; else erro "laço --mr-iid aprova $c: rc=$RC saida=$SAIDA"; fi
+  if [ "$RC" -eq 0 ] && [ "$(cat "$EST/keys")" = "enter" ] && grep -qF "aprovado	$c	" "$LOG"; then ok "laço com --mr-iid aprova: ${c:0:60}"; else erro "laço --mr-iid aprova $c: rc=$RC saida=$SAIDA"; fi
 done
 for c in "glab mr update 39 --ready" "glab mr merge 38"; do
   limpar; echo blocked >"$EST/st"
@@ -779,7 +817,7 @@ limpar; echo blocked >"$EST/st"
 tela_dialogo 1 "git status"
 touch "$EST/tela.fixa"
 roda --limite-s 60
-if [ "$RC" -eq 1 ] && grep -q 'continua na tela' <<<"$SAIDA" && [ "$(cat "$EST/keys")" = "Enter" ]; then ok "diálogo que não sai: um Enter e decisao"; else erro "Enter repetido: rc=$RC saida=$SAIDA keys=$(tr '\n' ' ' <"$EST/keys" 2>/dev/null)"; fi
+if [ "$RC" -eq 1 ] && grep -q 'continua na tela' <<<"$SAIDA" && [ "$(cat "$EST/keys")" = "enter" ]; then ok "diálogo que não sai: um Enter e decisao"; else erro "Enter repetido: rc=$RC saida=$SAIDA keys=$(tr '\n' ' ' <"$EST/keys" 2>/dev/null)"; fi
 
 # --- 7. send-keys falhou: não registra aprovado -------------------------------------
 limpar; echo blocked >"$EST/st"
@@ -804,23 +842,33 @@ echo "algo diferente na tela" >"$EST/tela"
 roda --limite-s 30 --bloqueado-s 2
 if [ "$RC" -eq 1 ] && grep -q 'sem diálogo reconhecido' <<<"$SAIDA" && [ ! -e "$EST/keys" ]; then ok "blocked sem diálogo para"; else erro "blocked: rc=$RC saida=$SAIDA"; fi
 
-# --- 10. ocioso, sumido, limite, herdr fora ----------------------------------------
+# --- 10. ocioso, sumido, error, uso/backend_indefinido, limite, indisponível ------
 limpar; echo idle >"$EST/st"; echo "> " >"$EST/tela"
 roda --limite-s 30 --ocioso-s 2
 if [ "$RC" -eq 5 ] && grep -q 'sinal=ocioso' <<<"$SAIDA"; then ok "ocioso"; else erro "ocioso: rc=$RC saida=$SAIDA"; fi
 limpar; echo sumido >"$EST/st"
 roda --limite-s 30
 if [ "$RC" -eq 4 ] && grep -q 'sinal=pane-sumido' <<<"$SAIDA"; then ok "pane sumido"; else erro "sumido: rc=$RC saida=$SAIDA"; fi
+limpar; echo error >"$EST/st"
+roda --limite-s 30
+if [ "$RC" -eq 1 ] && grep -q 'sinal=decisao' <<<"$SAIDA" && [ ! -e "$EST/keys" ]; then ok "estado error para em decisao sem tecla"; else erro "error: rc=$RC saida=$SAIDA"; fi
+limpar; echo uso >"$EST/st"
+roda --limite-s 30
+if [ "$RC" -eq 2 ] && grep -q 'sinal=uso' <<<"$SAIDA" && grep -q 'backend_indefinido' <<<"$SAIDA"; then ok "backend_indefinido falha rápido com sinal=uso"; else erro "backend_indefinido: rc=$RC saida=$SAIDA"; fi
 limpar; echo working >"$EST/st"; echo "trabalhando" >"$EST/tela"
 roda --limite-s 2
 if [ "$RC" -eq 3 ] && grep -q 'sinal=limite' <<<"$SAIDA"; then ok "limite"; else erro "limite: rc=$RC saida=$SAIDA"; fi
 limpar; echo falha >"$EST/st"
 roda --limite-s 30
-if [ "$RC" -eq 8 ] && grep -q 'sinal=herdr-indisponivel' <<<"$SAIDA"; then ok "herdr indisponível"; else erro "herdr fora: rc=$RC saida=$SAIDA"; fi
+if [ "$RC" -eq 8 ] && grep -q 'sinal=herdr-indisponivel' <<<"$SAIDA"; then ok "runtime indisponível"; else erro "runtime fora: rc=$RC saida=$SAIDA"; fi
 
 # --- 11. uso ------------------------------------------------------------------------
 SAIDA=$(bash "$SCRIPT" "a=$REL" 2>&1); RC=$?
 [ "$RC" -eq 2 ] && grep -q 'sinal=uso' <<<"$SAIDA" && ok "uso: sem --log" || erro "uso sem --log: rc=$RC"
+SAIDA=$(bash "$SCRIPT" "a=$REL" --log "$LOG" --backend outro 2>&1); RC=$?
+[ "$RC" -eq 2 ] && grep -q 'sinal=uso' <<<"$SAIDA" && ok "uso: --backend inválido" || erro "uso --backend: rc=$RC"
+SAIDA=$(bash "$SCRIPT" "a=$REL" --log "$LOG" --onda abc 2>&1); RC=$?
+[ "$RC" -eq 2 ] && grep -q 'sinal=uso' <<<"$SAIDA" && ok "uso: --onda inválida" || erro "uso --onda: rc=$RC"
 SAIDA=$(bash "$SCRIPT" "a=$REL" "b=$REL" --log "$LOG" 2>&1); RC=$?
 [ "$RC" -eq 2 ] && ok "uso: dois agentes" || erro "uso dois agentes: rc=$RC"
 SAIDA=$(bash "$SCRIPT" "a=$REL" --classificar ls 2>&1); RC=$?

@@ -5,8 +5,8 @@
 Siga `basis-ci-gitlab/references/revisao-da-mr.md` (`qa-adversarial`, severidades reais, `r1` completa / `r≥2` delta, discussões e exceções `config`/`review`).
 
 - **Desenho prévio (opcional):** só para mudanças irreversíveis de arquitetura/schema — 1 nota concisa (`<pasta da US>/desenho.md`) + 1 parecer antes da R1. Demais US vão direto à R1.
-- **Família e pane:** selecione via `orq alias selecionar` com **família distinta** de todos os executores do delta. Confira modelo efetivo (`herdr agent read <nome> --source visible` + `--modelo-efetivo-pane`) antes de cada prompt ([harnesses.md](harnesses.md#codex)).
-- **Pré-revisão e registro:** MR alinhada à base, sem discussão resolvível do executor. Registre cada rodada em `orq us revisao` (`--achados 0` se limpa; `--causa-retorno` se devolvida) e `revisao_inicio`/`revisao_fim`. Ao aprovar: `orq recursos gravar <ref> --aprovado <url>=<sha>` e `orq us pr-aprovar`. Reutilize panes em R≥2; feche revisor só após aprovação.
+- **Família e tela:** selecione via `orq alias selecionar` com **família distinta** de todos os executores do delta. Confira modelo efetivo (`orq worker ler <nome> --fonte visivel` + `--modelo-efetivo-pane`) antes de cada prompt ([harnesses.md](harnesses.md#codex)).
+- **Pré-revisão e registro:** MR alinhada à base, sem discussão resolvível do executor. Conduza a transição com `orq despacho transicao` ou `orq reserva renovar --status rev --papel revisao --rodada <n> --modelo <id> [--esforco <e>]`, registrando cada rodada em `orq us revisao` (`--achados 0` se limpa; `--causa-retorno` se devolvida). Ao aprovar: `orq recursos gravar <ref> --aprovado <url>=<sha>` e `orq us pr-aprovar`. Reutilize workers em R≥2; feche revisor (`orq worker fechar <nome>`) só após aprovação.
 
 ## Recorrência técnica e decisões humanas
 
@@ -29,5 +29,5 @@ Política vem de `[autonomia]` / `[projetos.<p>.autonomia]` no TOML:
 
 ## Auditoria e limpeza
 
-- **Pós-merge e `orq limpar`:** audite entrega, aplique `transicoes_automaticas` e libere dependentes. `orq limpar <ref>` roda pelo daemon (ou manual com `"limpeza"`), removendo panes `idle`/`done`, worktree limpo (`--worktree-revisao`/ausentes), branches integradas, `TMPDIR`, Docker `orq.us` e pasta da US. Em `preservado`, resolva sem forçar. Para corrigir pós-teste, rode `orq recursos reabrir <ref>` **antes** de recriar worktree/branch.
+- **Pós-merge e `orq limpar`:** audite entrega, aplique `transicoes_automaticas` e libere dependentes. `orq limpar <ref>` roda pelo daemon (ou manual com `"limpeza"`), removendo workers/terminais `idle`/`done` (no TUI e no `hc` com `keep=false` e `core_id` confirmado), worktree limpo (`--worktree-revisao`/ausentes), branches integradas, `TMPDIR`, Docker `orq.us` e pasta da US. Em `preservado`, resolva sem forçar. Para corrigir pós-teste, rode `orq recursos reabrir <ref>` **antes** de recriar worktree/branch.
 - **Fim de onda:** (1) `orq onda ver`/`diario` sem `preservado` (`orq limpar --onda <id>`); (2) `orq pend list --abertas --onda <id>` zerada; (3) encerre servidores órfãos (`http.server`/`port-forward`) da onda via `ps`/`/proc/<pid>/cwd`/`ss -ltnp` com `kill <pid>`; (4) entregue tabela final de merge.

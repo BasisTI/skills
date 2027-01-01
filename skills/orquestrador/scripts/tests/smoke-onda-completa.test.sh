@@ -41,6 +41,8 @@ export CODEX_HOME="$TMP/codex-home"
 export ORQ_STATE_DIR="$TMP/orq-state"
 export ORQ_COORD="smoke-coord"
 export HERDR_PANE_ID="wS:p1"
+export HERDR_BIN_PATH="$TMP/bin/herdr"
+unset HC_TERMINAL_ID HC_SESSION HC_SOCKET ORQ_BACKEND HERDR_SOCKET_PATH HERDR_SESSION
 mkdir -p "$HOME" "$CODEX_HOME" "$ORQ_STATE_DIR" "$TMP/bin"
 
 falhas=0
@@ -51,7 +53,15 @@ fail() { echo "FAIL $1"; falhas=$((falhas + 1)); }
 cat >"$TMP/bin/herdr" <<'FAKE'
 #!/bin/bash
 printf '%s\n' "$*" >> "$SMOKE_HERDR_LOG"
-case "$1 $2" in
+case "$1 ${2:-}" in
+  "--version ")
+    echo "herdr 0.9.3" ;;
+  "pane split")
+    echo '{"id":"1","result":{"pane":{"pane_id":"wS:p2"}}}' ;;
+  "pane rename"|"pane close"|"pane send-keys"|"agent send-keys")
+    echo '{"id":"1","result":{"type":"ok"}}' ;;
+  "agent read"|"pane read")
+    echo '{"id":"1","result":{"text":"GPT-6.3 Astra medium\n> pronto"}}' ;;
   "agent start")
     echo '{"id":"1","result":{"type":"agent_started"}}' ;;
   "agent prompt")
@@ -61,7 +71,7 @@ case "$1 $2" in
     fi
     echo '{"id":"1","result":{"type":"ok"}}' ;;
   "agent get")
-    printf '{"id":"1","result":{"agent":{"agent_status":"%s","pane_id":"wS:p2","session_id":"sess-smoke","agent_session":{"value":"sess-smoke"}}}}\n' "${SMOKE_AGENT_STATUS:-working}" ;;
+    printf '{"id":"1","result":{"agent":{"name":"%s","agent_status":"%s","pane_id":"wS:p2","session_id":"sess-smoke","agent_session":{"value":"sess-smoke"}}}}\n' "$3" "${SMOKE_AGENT_STATUS:-working}" ;;
   "pane process-info")
     echo '{"id":"1","result":{"process_info":{"foreground_processes":[]}}}' ;;
   *)
@@ -200,16 +210,44 @@ else
   fail "separação de famílias falhou (exec=$FAM_EXEC, rev=$FAM_REV)"
 fi
 
-# 4. Wrapper herdr-workers.sh (start, prompt, estado)
+# 4. Abstração nativa `orq worker *` (abrir, enviar, estado, ler, tecla, capacidades, guardas e fechar) + compat herdr-workers.sh
+OUT_CAP="$(HERDR_ENV=1 "$ORQ_BIN" worker capacidades)"
+OUT_ABRIR="$(HERDR_ENV=1 "$ORQ_BIN" worker abrir tg-900_executor --harness agy --modelo gemini-4-neon-medium --papel implementacao --us TG-900 --rodada 1 --cwd "$WT" --rotulo TG-900_Executor -- --model gemini-4-neon-medium --mode auto)"
+OUT_ENV="$(HERDR_ENV=1 SMOKE_AGENT_STATUS=idle "$ORQ_BIN" worker enviar tg-900_executor "Execute smoke TG-900")"
+OUT_EST="$(HERDR_ENV=1 SMOKE_AGENT_STATUS=working "$ORQ_BIN" worker estado tg-900_executor)"
+OUT_LER="$(HERDR_ENV=1 "$ORQ_BIN" worker ler tg-900_executor --fonte visivel)"
+OUT_TECLA="$(HERDR_ENV=1 "$ORQ_BIN" worker tecla tg-900_executor esc)"
+OUT_FECHAR="$(HERDR_ENV=1 SMOKE_AGENT_STATUS=done "$ORQ_BIN" worker fechar tg-900_executor)"
+rc_guarda_agy=0
+"$ORQ_BIN" worker abrir tg-900_bad --backend herdr --harness agy -- --settings /tmp/x.json >/dev/null 2>&1 || rc_guarda_agy=$?
+rc_guarda_codex=0
+"$ORQ_BIN" worker abrir tg-900_bad2 --backend herdr --harness codex -- --model gpt-6.3-astra >/dev/null 2>&1 || rc_guarda_codex=$?
+rc_sem_backend=0
+(cd "$TMP" && env -u ORQ_BACKEND -u HC_TERMINAL_ID -u HERDR_ENV "$ORQ_BIN" worker capacidades >/dev/null 2>&1) || rc_sem_backend=$?
+if [ "$(jq -r '.ok' <<<"$OUT_CAP")" = "true" ] \
+  && [ "$(jq -r '.sinal' <<<"$OUT_ABRIR")" = "iniciado" ] \
+  && [ "$(jq -r '.sinal' <<<"$OUT_ENV")" = "entregue" ] \
+  && [ "$(jq -r '.worker.estado' <<<"$OUT_EST")" = "working" ] \
+  && [ "$(jq -r '.dados.texto' <<<"$OUT_LER")" != "" ] \
+  && [ "$(jq -r '.ok' <<<"$OUT_TECLA")" = "true" ] \
+  && [ "$(jq -r '.ok' <<<"$OUT_FECHAR")" = "true" ] \
+  && [ "$rc_guarda_agy" -eq 2 ] \
+  && [ "$rc_guarda_codex" -eq 2 ] \
+  && [ "$rc_sem_backend" -eq 2 ]; then
+  ok "orq worker * executa ciclo completo (abrir/enviar/estado/ler/tecla/fechar/capacidades) e guardas"
+else
+  fail "orq worker * falhou (cap=$OUT_CAP abrir=$OUT_ABRIR env=$OUT_ENV est=$OUT_EST ler=$OUT_LER tecla=$OUT_TECLA fechar=$OUT_FECHAR agy=$rc_guarda_agy codex=$rc_guarda_codex sem_be=$rc_sem_backend)"
+fi
+
 OUT_START="$(bash "$SCRIPTS_DIR/herdr-workers.sh" start --kind agy tg-900_executor=wS:p2 -- --model gemini-4-neon-medium --mode auto)"
 OUT_PROMPT="$(bash "$SCRIPTS_DIR/herdr-workers.sh" prompt tg-900_executor "Execute smoke TG-900")"
 OUT_ESTADO="$(bash "$SCRIPTS_DIR/herdr-workers.sh" estado tg-900_executor)"
 if [ "$(jq -r '.sinal' <<<"$OUT_START")" = "iniciado" ] \
   && [ "$(jq -r '.sinal' <<<"$OUT_PROMPT")" = "entregue" ] \
   && [ "$(jq -r '.sinal' <<<"$OUT_ESTADO")" = "working" ]; then
-  ok "wrapper herdr-workers.sh executa start, prompt e estado"
+  ok "wrapper legado herdr-workers.sh mantém compatibilidade (start, prompt, estado)"
 else
-  fail "wrapper herdr-workers.sh falhou ($OUT_START | $OUT_PROMPT | $OUT_ESTADO)"
+  fail "wrapper legado herdr-workers.sh falhou ($OUT_START | $OUT_PROMPT | $OUT_ESTADO)"
 fi
 
 # 5. Pendência pelo arquivo (`orq pend abrir`)
@@ -307,4 +345,4 @@ if [ "$falhas" -gt 0 ]; then
   echo "FALHOU: $falhas etapa(s) do smoke test"
   exit 1
 fi
-echo "OK: smoke test completo de onda passou (8/8 etapas)"
+echo "OK: smoke test completo de onda passou (9/9 etapas)"
