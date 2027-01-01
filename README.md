@@ -17,6 +17,7 @@ Agent skills com os padrões de engenharia da [Basis](https://www.basis.com.br) 
 | [`basis-relatorio-incidente`](skills/basis-relatorio-incidente/SKILL.md) | Nota de Incidente no padrão da equipe, em Jira wiki markup: estrutura fixa, conteúdo quantitativo, cronologia em UTC e verificação de eficácia. Vale também para incidentes de e-mail, rede e infraestrutura. |
 | [`basis-skill-de-sessao`](skills/basis-skill-de-sessao/SKILL.md) | Extrai skill de diagnóstico do registro de uma sessão de agente: localiza o transcript (Claude Code e Codex), monta o dossiê, varre segredo, roteia cada achado ao seu destino e passa pelo portão do "quando **não** escrever". Traz também um modo de triagem para quando não se sabe qual sessão rendeu — procura a mesma correção reaparecendo em sessões diferentes. Traz scripts. |
 | [`eks-upgrade`](skills/eks-upgrade/SKILL.md) | Upgrade de versão do Kubernetes em cluster EKS: pré-voo com upgrade insights, control plane, managed node groups, addons e verificação. Cobre troca de família de AMI (AL2→AL2023, exige nodegroup novo) e drain com operator que gerencia PDB. Recebe `$CLUSTER_NAME` e `$EKS_KUBECTL_CONTEXT` do ambiente. Traz script de coleta e gerador do relatório final por diferença entre snapshots. |
+| [`bw-agentes`](skills/bw-agentes/SKILL.md) | Localizar e injetar segredos do Vaultwarden em comandos locais com `bw-agentes run`, sem manter credenciais em arquivos TXT. Separa sessão de leitura (aberta pelo operador) e escrita interativa por perfil dedicado. Traz wrapper executável, importador TOML e guia do operador. |
 
 ## Agentes
 
@@ -82,6 +83,49 @@ está atrás: a skill carregada na sessão simplesmente afirma o que o `main` j�
 a mesma confiança. Em 2026-09-20 encontramos uma instalação 47 linhas atrás do `main`, e o
 sintoma foi um agente seguindo instrução obsoleta. Ao suspeitar, compare com o `main` deste
 repositório antes de tratar o conteúdo instalado como atual.
+
+## Configuração da skill `bw-agentes`
+
+### Pré-requisitos
+
+- Python 3.11+ (`python3`)
+- [Bitwarden CLI (`bw`)](https://bitwarden.com/help/cli/) acessível no `PATH`
+- Instância Vaultwarden com uma organização dedicada e duas contas de membro comum confirmadas: uma para leitura (sem ocultar senhas) e outra para escrita nas coleções de destino
+
+### Instalação e atualização
+
+Instale a skill e exponha o wrapper `bw-agentes` no `PATH` do operador:
+
+```bash
+npx skills add BasisTI/skills --skill bw-agentes
+mkdir -p ~/.local/bin
+ln -sf ~/.agents/skills/bw-agentes/scripts/bw-agentes ~/.local/bin/bw-agentes
+```
+
+Para atualizar, rode `npx skills update --global --yes` (ou `npx skills update --project --yes`). Se houver uma sessão de leitura aberta de uma versão anterior, encerre e abra novamente com `bw-agentes abrir`.
+
+### Servidor, organização e aliases de projeto
+
+Crie `~/.local/state/bw-agentes/config.toml` com dados do seu ambiente (exemplo fictício):
+
+```toml
+[bitwarden]
+servidor = "https://vault.exemplo.invalid"
+organizacao = "Agentes - Exemplo"
+
+[padrao]
+buscar_em = ["{projeto}", "compartilhado"]
+
+[aliases]
+"acme/portal" = "app-exemplo"
+"acme/api" = "api-exemplo"
+```
+
+Depois execute `bw-agentes configurar` em um terminal privado para vincular os perfis de leitura e escrita. No uso diário, o operador abre a sessão de leitura (`bw-agentes abrir --minutos 480`) e os agentes executam comandos via `bw-agentes run`. A escrita (`admin cadastrar`, `admin importar`) permanece interativa no terminal do operador.
+
+Consulte o [guia do operador](skills/bw-agentes/references/operador.md) para detalhes de cadastro, importação com simulação e bloqueio da sessão.
+
+**Limites desta versão:** enquanto a sessão estiver aberta, qualquer processo com acesso ao socket local do usuário pode solicitar os campos disponíveis no perfil de leitura; o reforço da proteção do socket fica para uma versão posterior. Esta entrega mantém o uso direto do wrapper, sem catálogo de ações parametrizadas.
 
 ## Versionamento
 

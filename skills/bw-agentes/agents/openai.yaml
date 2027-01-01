@@ -1,0 +1,4 @@
+interface:
+  display_name: "Bitwarden dos agentes"
+  short_description: "Usar segredos do Vaultwarden em comandos locais"
+  default_prompt: "Use $bw-agentes para localizar a credencial do projeto e executar o comando com bw-agentes run."

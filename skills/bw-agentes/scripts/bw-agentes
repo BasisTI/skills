@@ -1,0 +1,874 @@
+#!/usr/bin/python3 -I
+"""Operações locais com perfis independentes de leitura e escrita."""
+
+import argparse
+import base64
+import datetime
+import fcntl
+import getpass
+import json
+import os
+import re
+import readline
+import resource
+import selectors
+import shutil
+import signal
+import socket
+import subprocess as sp
+import sys
+import termios
+import time
+import tomllib
+import warnings
+from contextlib import contextmanager
+from pathlib import Path
+
+ROOT = Path.home() / ".local/state/bw-agentes"
+SOCK = ROOT / "agentes.sock"
+
+
+def _default_bw():
+    found = shutil.which("bw")
+    if found:
+        return found
+    for candidate in (
+        "/usr/local/bin/bw",
+        "/usr/bin/bw",
+        "/home/linuxbrew/.linuxbrew/bin/bw",
+    ):
+        if os.access(candidate, os.X_OK):
+            return candidate
+    return "bw"
+
+
+BW = _default_bw()
+_BW_DIR = str(Path(BW).parent) if os.path.isabs(BW) else ""
+BASE = {
+    "PATH": ":".join(
+        dict.fromkeys(
+            p for p in (_BW_DIR, "/usr/local/bin", "/usr/bin", "/bin") if p
+        )
+    ),
+    "HOME": str(Path.home()),
+    "LANG": "C.UTF-8",
+    "TERM": "xterm",
+}
+SLUG = r"[a-z0-9]+(?:-[a-z0-9]+)*"
+ITEM = re.compile(
+    r"(production|staging|development|infra)-("
+    + SLUG
+    + r")-(api-token|api-key|login|oauth-client|webhook-secret)"
+)
+EMAIL = re.compile(r"[^@\s-][^@\s]*@[^@\s]+")
+ROLES = ("leitura", "escrita")
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def prompt_email(role):
+    value = ""
+    while True:
+        if value:
+            readline.set_startup_hook(lambda text=value: readline.insert_text(text))
+        try:
+            value = input(f"E-mail dedicado para {role}: ").strip()
+        finally:
+            readline.set_startup_hook(None)
+        if value.isprintable() and EMAIL.fullmatch(value):
+            return value
+        print("E-mail inválido. Corrija com as setas ou use Ctrl+U para limpar.")
+        if not value.isprintable():
+            value = ""
+
+
+def settings():
+    cfg_path = ROOT / "config.toml"
+    require(
+        cfg_path.is_file(),
+        "Arquivo de configuração ausente. Crie ~/.local/state/bw-agentes/config.toml conforme o guia.",
+    )
+    with cfg_path.open("rb") as f:
+        return tomllib.load(f)
+
+
+def save(path, cfg):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n")
+    tmp.replace(path)
+
+
+def one(rows, name):
+    matches = [r for r in rows if r["name"] == name]
+    require(
+        len(matches) == 1 and matches[0].get("id"),
+        "Nome ausente ou ambíguo. Confira a organização, a coleção e o item.",
+    )
+    return matches[0]
+
+
+def organization_id(rows, name, role):
+    prefix = f"Perfil de {role} autenticado. "
+    require(
+        rows,
+        prefix + "A CLI não listou nenhuma organização. Confira se o convite foi "
+        "aceito e se o administrador confirmou o vínculo desta conta.",
+    )
+    matches = [row for row in rows if row.get("name") == name]
+    if not matches:
+        visible = ", ".join(repr(row.get("name")) for row in rows)
+        raise RuntimeError(
+            prefix + f"Não encontrei o nome exato {name!r}. "
+            f"Organizações visíveis no perfil de {role} — {visible}. "
+            "Confira o vínculo e o campo organizacao em ~/.local/state/bw-agentes/config.toml."
+        )
+    require(
+        len(matches) == 1,
+        prefix + f"Encontrei {len(matches)} organizações com o nome {name!r}. "
+        "Nenhuma foi selecionada. Confira os nomes no Vaultwarden.",
+    )
+    org = matches[0]
+    require(org.get("id"), f"A CLI devolveu {name!r} sem identificador.")
+    status = org.get("status")
+    require(status != 0, f"Aceite o convite de {name!r} na conta de {role}.")
+    require(
+        status != 1,
+        f"O administrador precisa confirmar o vínculo da conta de {role} em {name!r}.",
+    )
+    require(status == 2, f"Vínculo de {role} com {name!r} não confirmado.")
+    require(
+        org.get("enabled"), f"A organização {name!r} está desativada ou indisponível."
+    )
+    require(org.get("type") == 2, f"Use uma conta de membro comum em {name!r}.")
+    return org["id"]
+
+
+@contextmanager
+def restore_terminal():
+    # O prompt do bw pode sair sem restaurar ISIG e ICRNL, inclusive em erro.
+    original = termios.tcgetattr(0) if os.isatty(0) else None
+    try:
+        yield
+    finally:
+        if original is not None:
+            termios.tcsetattr(0, termios.TCSANOW, original)
+
+
+@contextmanager
+def graceful_shutdown():
+    # Um SIGTERM normal deve passar pelo mesmo finally que Ctrl+C.
+    previous = signal.signal(signal.SIGTERM, signal.default_int_handler)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+class CollectionWriteDenied(RuntimeError):
+    pass
+
+
+class Vault:
+    denied_error = CollectionWriteDenied
+
+    def __init__(self, role):
+        self.role = role
+        self.path = ROOT / role
+        self.config = self.path / "conta.json"
+        self.key = None
+        self.opt = settings()
+
+    def bw(self, *args, interactive=False, payload=None):
+        env = dict(BASE, BITWARDENCLI_APPDATA_DIR=str(self.path))
+        if self.key:
+            env["BW_SESSION"] = self.key
+        data = None
+        if payload is not None:
+            data = base64.b64encode(json.dumps(payload).encode()).decode() + "\n"
+        p = sp.run(
+            [BW, *args],
+            check=False,
+            env=env,
+            cwd=self.path,
+            stdout=sp.PIPE,
+            stderr=None
+            if interactive
+            else (sp.PIPE if payload is not None else sp.DEVNULL),
+            stdin=None if interactive or data else sp.DEVNULL,
+            input=data,
+            timeout=240 if interactive else 45,
+            text=True,
+        )
+        # Só classifique mensagens conhecidas. A saída bruta pode conter o Login.
+        if (
+            args[:2] in (("create", "item"), ("edit", "item"))
+            and p.returncode
+            and any(
+                marker in stream.casefold()
+                for marker in (
+                    "no rights to modify the collection",
+                    "you do not have permission to edit this item",
+                    "cipher is not write accessible",
+                )
+                for stream in (p.stderr or "", p.stdout or "")
+            )
+        ):
+            raise CollectionWriteDenied
+        require(
+            p.returncode == 0,
+            "Falha em bw " + args[0] + ". Confira conta, permissões e rede.",
+        )
+        return p.stdout.strip()
+
+    def fetch(self, *args, **kwargs):
+        return json.loads(self.bw(*args, **kwargs))
+
+    @contextmanager
+    def session(self):
+        require(sys.stdin.isatty(), "Use seu terminal interativo privado.")
+        readline.set_auto_history(False)
+        self.path.mkdir(mode=0o700, exist_ok=True)
+        with (self.path / "lock").open("a") as lock, graceful_shutdown():
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise RuntimeError("Perfil de " + self.role + " em uso.")
+            try:
+                self.authenticate()
+                yield self
+            finally:
+                if self.key:
+                    self.key = None
+                    # O processo de bloqueio herda a máscara. Ctrl+C repetido
+                    # não pode interromper a limpeza do perfil.
+                    old_mask = signal.pthread_sigmask(
+                        signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM}
+                    )
+                    try:
+                        self.bw("lock")
+                    except Exception:  # noqa: BLE001 - não expor detalhes do cofre
+                        raise RuntimeError(
+                            "Não foi possível confirmar o bloqueio de "
+                            + self.role
+                            + ". Consulte o guia."
+                        )
+                    else:
+                        print("Perfil de " + self.role + " bloqueado.", flush=True)
+                    finally:
+                        signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+
+    def authenticate(self):
+        target = self.opt["bitwarden"]
+        server = target["servidor"]
+        require(
+            re.fullmatch(r"https://[a-zA-Z0-9.-]+(:[0-9]+)?", server),
+            "Servidor HTTPS inválido.",
+        )
+        print(f"Perfil de {self.role} · {server} · {target['organizacao']}", flush=True)
+        other = ROOT / next(r for r in ROLES if r != self.role) / "conta.json"
+        peer = json.loads(other.read_text()) if other.exists() else {}
+        cfg = json.loads(self.config.read_text()) if self.config.exists() else {}
+        if not cfg.get("email"):
+            if self.fetch("status")["status"] == "unauthenticated":
+                self.bw("config", "server", server)
+            cfg["email"] = prompt_email(self.role)
+        email = cfg["email"].casefold()
+        require(EMAIL.fullmatch(email), "E-mail inválido.")
+        require(
+            email != peer.get("email", "").casefold(),
+            "Use contas distintas para leitura e escrita.",
+        )
+        require(
+            self.bw("config", "server").rstrip("/")
+            == server
+            == cfg.get("servidor", server)
+            == peer.get("servidor", server),
+            "Servidor divergente.",
+        )
+        state = self.fetch("status")
+        login = state["status"] == "unauthenticated"
+        require(login or state["userEmail"].casefold() == email, "Conta divergente.")
+        args = ["login", email] if login else ["unlock"]
+        with restore_terminal():
+            self.key = (
+                self.bw(*args, "--raw", interactive=True).splitlines()[-1].strip()
+            )
+        state = self.fetch("status")
+        uid = state.get("userId")
+        require(
+            state["status"] == "unlocked"
+            and state["userEmail"].casefold() == email
+            and uid
+            and uid == cfg.get("usuario_id", uid)
+            and uid != peer.get("usuario_id"),
+            "Conta incorreta ou repetida.",
+        )
+        self.bw("sync")
+        self.oid = organization_id(
+            self.fetch("list", "organizations"), target["organizacao"], self.role
+        )
+        # Evita vincular duas identidades incompatíveis em cadastros simultâneos.
+        with (ROOT / "vinculo.lock").open("a") as mutex:
+            fcntl.flock(mutex, fcntl.LOCK_EX)
+            peer = json.loads(other.read_text()) if other.exists() else {}
+            require(
+                uid != peer.get("usuario_id")
+                and self.oid
+                == cfg.get("organizacao_id", self.oid)
+                == peer.get("organizacao_id", self.oid),
+                "Conta repetida ou organização divergente.",
+            )
+            cfg.update(servidor=server, usuario_id=uid, organizacao_id=self.oid)
+            save(self.config, cfg)
+        self.cfg = cfg
+
+    def collections(self):
+        return [
+            c
+            for c in self.fetch("list", "collections")
+            if c["organizationId"] == self.oid
+        ]
+
+    def items(self, cid):
+        return [
+            i
+            for i in self.fetch("list", "items", "--collectionid", cid)
+            if i.get("organizationId") == self.oid
+            and cid in (i.get("collectionIds") or [])
+            and not i.get("deletedDate")
+        ]
+
+    def check(self):
+        cols = self.collections()
+        aliases = self.opt.get("aliases", {})
+        for name in sorted({"compartilhado", *aliases.values()}):
+            count = sum(c["name"] == name for c in cols)
+            print(
+                name,
+                "visível"
+                if count == 1
+                else "ambígua"
+                if count
+                else "ausente ou sem acesso",
+            )
+        print("A visibilidade não comprova a permissão de editar.")
+
+    def project(self, raw):
+        aliases = self.opt.get("aliases", {})
+        result = aliases.get(raw, raw)
+        require(
+            isinstance(result, str) and re.fullmatch(SLUG, result),
+            "Projeto inválido. Confira o alias ou informe a coleção.",
+        )
+        return result
+
+    def search_order(self, project):
+        project = self.project(project)
+        default_opts = self.opt.get(
+            "padrao", {"buscar_em": ["{projeto}", "compartilhado"]}
+        )
+        opts = self.opt.get("projetos", {}).get(project, default_opts)
+        names = list(
+            dict.fromkeys(s.replace("{projeto}", project) for s in opts["buscar_em"])
+        )
+        require(
+            names and all(re.fullmatch(SLUG, s) for s in names),
+            "Ordem de busca inválida.",
+        )
+        return names
+
+    def discover(self, verb, project, query, environment):
+        names = self.search_order(project)
+        if verb == "verificar":
+            require(
+                ITEM.fullmatch(query),
+                "Informe o nome completo, incluindo ambiente e tipo.",
+            )
+        self.bw("sync")
+        cols = self.collections()
+        lines = []
+        for name in names:
+            cid = one(cols, name)["id"]
+            rows = self.items(cid)
+            if verb == "verificar":
+                if any(row["name"] == query for row in rows):
+                    row = one(rows, query)
+                    check_login(row)
+                    return name + "/" + query + " disponível."
+            else:
+                lines.extend(
+                    sorted(
+                        name + "/" + r["name"]
+                        for r in rows
+                        if ITEM.fullmatch(r["name"])
+                        and query in r["name"]
+                        and (not environment or r["name"].startswith(environment + "-"))
+                    )
+                )
+        require(verb != "verificar", "Item não localizado.")
+        return "\n".join(lines) or "Nenhum item no padrão consultado."
+
+    def create(self, project, name):
+        require(self.role == "escrita", "Requer perfil de escrita.")
+        collection = self.project(project)
+        match = ITEM.fullmatch(name)
+        require(match, "Use ambiente-servico-tipo. Consulte os tipos aceitos no guia.")
+        env, service, kind = match.groups()
+        cid = one(self.collections(), collection)["id"]
+
+        def unique():
+            require(
+                not any(r["name"].casefold() == name for r in self.items(cid)),
+                "Nome já cadastrado. Nenhum item foi substituído.",
+            )
+
+        unique()
+        print("Novo Login em " + collection + "/" + name)
+        fields = {"environment": env, "service": service, "credential_type": kind}
+        for field in ("scope", "expires_at", "owner", "rotated_at"):
+            value = input(field + " (opcional): ").strip()
+            if value and field.endswith("_at"):
+                require(
+                    re.fullmatch(r"\d{4}-\d{2}-\d{2}", value),
+                    "Data esperada em YYYY-MM-DD.",
+                )
+                datetime.date.fromisoformat(value)
+            fields[field] = value
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            user = getpass.getpass("Usuário ou Client ID (opcional para tokens): ")
+            require(
+                user or kind not in ("login", "oauth-client"), "Identidade obrigatória."
+            )
+            secret = getpass.getpass("Senha, token ou Client Secret: ")
+            require(secret, "Valor vazio.")
+        payload = {
+            "type": 1,
+            "organizationId": self.oid,
+            "collectionIds": [cid],
+            "name": name,
+            "login": {"username": user or None, "password": secret},
+            "fields": [{"name": k, "type": 0, "value": v} for k, v in fields.items()],
+        }
+        require(
+            input("Digite criar para gravar em " + collection + "/" + name + ": ")
+            == "criar",
+            "Cancelado.",
+        )
+        self.bw("sync")
+        require(one(self.collections(), collection)["id"] == cid, "Coleção alterada.")
+        unique()
+        stage = "execução de bw create item"
+        try:
+            raw = self.bw("create", "item", payload=payload)
+            stage = "leitura da resposta de bw create item"
+            created_id = json.loads(raw)["id"]
+            stage = "sincronização após a criação"
+            self.bw("sync")
+            stage = "conferência do item na coleção"
+            saved = one(self.items(cid), name)
+            check_login(saved)
+            actual = {
+                field["name"]: field.get("value") or "" for field in saved["fields"]
+            }
+            require(
+                created_id == saved["id"]
+                and saved["collectionIds"] == [cid]
+                and saved["login"]["password"] == secret
+                and (saved["login"].get("username") or "") == user
+                and fields == actual,
+                "Dados divergentes.",
+            )
+        except CollectionWriteDenied:
+            raise RuntimeError(
+                f"O Vaultwarden recusou a criação na coleção {collection!r}. "
+                "Confira a permissão 'Editar itens' da conta de escrita nessa coleção."
+            ) from None
+        except Exception:  # noqa: BLE001 - não expor detalhes do cofre
+            raise RuntimeError(
+                f"Falha na {stage}. Gravação não confirmada. "
+                "Verifique o cofre antes de repetir."
+            ) from None
+        print("Cadastro confirmado em " + collection + "/" + name + ".")
+
+
+def check_login(row):
+    require(
+        row.get("type") == 1
+        and not row.get("deletedDate")
+        and not row.get("archivedDate")
+        and not row.get("reprompt")
+        and (row.get("login") or {}).get("password"),
+        "Login indisponível ou sem senha acessível.",
+    )
+
+
+def parse_bindings(entries):
+    require(isinstance(entries, list) and entries, "Informe --env VAR=item.")
+    bindings = {}
+    for entry in entries:
+        var, sep, ref = entry.partition("=")
+        require(
+            sep
+            and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", var)
+            and var not in BASE
+            and var not in bindings
+            and not var.startswith(("BW_", "BITWARDEN", "LD_", "PYTHON")),
+            "Variável inválida, reservada ou repetida.",
+        )
+        collection, _, item = ref.rpartition("/")
+        name, dot, field = item.partition(".")
+        require(
+            not ref.startswith("/")
+            and (not collection or re.fullmatch(SLUG, collection))
+            and ITEM.fullmatch(name)
+            and (not dot or field in ("password", "username")),
+            "Use [coleção/]ambiente-serviço-tipo[.username|.password].",
+        )
+        bindings[var] = (collection, name, field or "password")
+    return bindings
+
+
+def inject(vault, request, end):
+    require(vault.role == "leitura" and time.monotonic() < end, "Sessão expirada.")
+    bindings = parse_bindings(request["run"])
+    default = None
+    if any(not c for c, _, _ in bindings.values()):
+        default = vault.search_order(request["projeto"])
+    vault.bw("sync")
+    collections = vault.collections()
+    cache = {}
+    values = {}
+    for var, (collection, name, field) in bindings.items():
+        for target in [collection] if collection else default:
+            cid = one(collections, target)["id"]
+            if cid not in cache:
+                cache[cid] = vault.items(cid)
+            matches = [r for r in cache[cid] if r["name"].casefold() == name]
+            if not matches:
+                continue
+            require(len(matches) == 1, "Item ambíguo.")
+            row = one(matches, name)
+            check_login(row)
+            value = row["login"].get(field)
+            require(
+                isinstance(value, str) and value and "\x00" not in value,
+                "Campo ausente ou vazio.",
+            )
+            values[var] = value
+            break
+        else:
+            raise RuntimeError("Item não localizado no escopo indicado.")
+    require(time.monotonic() < end, "Sessão expirada.")
+    return json.dumps({"env": values})
+
+
+def handle(req, vault, end):
+    if req.startswith("{"):
+        return inject(vault, json.loads(req), end)
+    if req.startswith("["):
+        verb, project, query, environment = json.loads(req)
+        require(verb in ("listar", "buscar", "verificar"), "Consulta desconhecida.")
+        return vault.discover(verb, project, query, environment)
+    require(req == "status", "Operação desconhecida.")
+    return (
+        "Ativo. Segundos restantes "
+        + str(max(0, int(end - time.monotonic())))
+        + ". run disponível."
+    )
+
+
+def filter_output(data, patterns, final=False):
+    # Guarde um prefixo incompleto mesmo quando a leitura corta o segredo.
+    out = bytearray()
+    initial = re.compile(b"[" + re.escape(bytes({v[0] for v in patterns})) + b"]")
+    start = 0
+    while start < len(data):
+        match = initial.search(data, start)
+        pos = match.start() if match else len(data)
+        out.extend(data[start:pos])
+        if pos == len(data):
+            break
+        for pattern in patterns:
+            if data.startswith(pattern, pos):
+                out.extend(b"***")
+                start = pos + len(pattern)
+                break
+            if (
+                not final
+                and len(data) - pos < len(pattern)
+                and pattern.startswith(data[pos:])
+            ):
+                return out, data[pos:]
+        else:
+            out.append(data[pos])
+            start = pos + 1
+    return out, b""
+
+
+def launch(command, values):
+    env = {
+        k: v for k, v in os.environ.items() if not k.startswith(("BW_", "BITWARDEN"))
+    }
+    env.update(values)
+    patterns = sorted({os.fsencode(v) for v in values.values()}, key=len, reverse=True)
+    try:
+        process = sp.Popen(command, env=env, stdout=sp.PIPE, stderr=sp.PIPE)
+    except FileNotFoundError:
+        sys.exit("Executável não encontrado.")
+    with process, selectors.DefaultSelector() as selector:
+        for pipe, output in [
+            (process.stdout, sys.stdout.buffer),
+            (process.stderr, sys.stderr.buffer),
+        ]:
+            selector.register(pipe, selectors.EVENT_READ, (output, b""))
+        try:
+            while selector.get_map():
+                for key, _ in selector.select():
+                    stream, tail = key.data
+                    chunk = os.read(key.fd, 65536)
+                    text, tail = filter_output(tail + chunk, patterns, not chunk)
+                    if text:
+                        stream.write(text)
+                        stream.flush()
+                    if chunk:
+                        selector.modify(key.fd, selectors.EVENT_READ, (stream, tail))
+                    else:
+                        selector.unregister(key.fd)
+            status = process.wait()
+        except BaseException:
+            process.kill()
+            raise
+    sys.exit(status if status >= 0 else 128 - status)
+
+
+def run_client(args):
+    require(
+        len(args.command) > 1 and args.command[0] == "--", "Use -- antes do comando."
+    )
+    bindings = parse_bindings(args.env)
+    project = args.projeto
+    if not project and any(not c for c, _, _ in bindings.values()):
+        project = infer_project()
+    request = json.dumps({"run": args.env, "projeto": project})
+    reply = json.loads(exchange(request))
+    values = reply["env"]
+    require(
+        values.keys() == bindings.keys()
+        and all(isinstance(v, str) and v for v in values.values()),
+        "Resposta inválida.",
+    )
+    launch(args.command[1:], values)
+
+
+def serve(vault, minutes):
+    require(vault.role == "leitura", "Somente leitura no socket.")
+    end = time.monotonic() + minutes * 60
+    with socket.socket(socket.AF_UNIX) as server:
+        SOCK.unlink(missing_ok=True)
+        server.bind(str(SOCK))
+        server.listen(4)
+        print("Sessão ativa. Ctrl+C para bloquear.", flush=True)
+        while time.monotonic() < end:
+            server.settimeout(max(0.01, end - time.monotonic()))
+            try:
+                conn, _ = server.accept()
+            except TimeoutError:
+                break
+            with conn:
+                conn.settimeout(3)
+                try:
+                    req = conn.makefile("rb").read(16385).decode()
+                    require(len(req) <= 16384, "Pedido grande demais.")
+                    if req == "bloquear":
+                        conn.sendall(b"Bloqueio solicitado.")
+                        break
+                    reply = handle(req, vault, end)
+                except RuntimeError as exc:
+                    reply = "Erro. " + str(exc)
+                except Exception:  # noqa: BLE001 - não expor detalhes do cofre
+                    reply = "Erro. Verifique a configuração e a sessão."
+                try:
+                    conn.sendall(reply.encode())
+                except OSError:
+                    pass
+                finally:
+                    del reply
+
+
+def exchange(req):
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(165)
+        try:
+            s.connect(str(SOCK))
+        except OSError:
+            raise RuntimeError(
+                "Sessão indisponível. Confira o terminal humano e o acesso ao socket."
+            )
+        s.sendall(req.encode())
+        s.shutdown(socket.SHUT_WR)
+        msg = s.makefile("rb").read().decode()
+        require(msg and not msg.startswith("Erro."), msg or "Sem resposta.")
+        return msg
+
+
+def client(req):
+    print(exchange(req))
+
+
+def infer_project():
+    aliases = settings().get("aliases", {})
+    cwd = Path.cwd()
+    file = next(
+        (
+            d / ".ai-memory.toml"
+            for d in (cwd, *cwd.parents)
+            if (d / ".ai-memory.toml").is_file()
+        ),
+        None,
+    )
+    if file:
+        with file.open("rb") as stream:
+            mem = tomllib.load(stream)
+        workspace = mem.get("workspace", "")
+        if mem.get("project"):
+            project = aliases.get(workspace + "/" + mem["project"])
+            if project:
+                return project
+        elif mem.get("project_strategy") == "repo-root":
+            result = sp.run(
+                [shutil.which("git") or "/usr/bin/git", "remote", "get-url", "origin"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=4,
+            )
+            parts = re.split(r"[:/]", result.stdout.strip().removesuffix(".git"))
+            if result.returncode == 0 and len(parts) >= 2:
+                candidates = {
+                    workspace + "/" + p.lower()
+                    for p in ("-".join(parts[-2:]), parts[-1])
+                }
+                matches = {aliases[k] for k in candidates if k in aliases}
+                if len(matches) == 1:
+                    return matches.pop()
+    raise RuntimeError("Projeto não identificado. Informe --projeto explicitamente.")
+
+
+def main():
+    os.umask(0o077)
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    parser = argparse.ArgumentParser(description="Vaultwarden para agentes locais")
+    sub = parser.add_subparsers(dest="op", required=True)
+    sub.add_parser("configurar", help="autenticar os dois perfis e conferir coleções")
+    sub.add_parser("abrir", help="abrir sessão de leitura").add_argument(
+        "--minutos", type=int, choices=range(1, 481), metavar="1..480", default=30
+    )
+    for op in ("bloquear", "status"):
+        sub.add_parser(op)
+    run = sub.add_parser(
+        "run",
+        help="injetar credenciais no ambiente de um comando local",
+        allow_abbrev=False,
+    )
+    run.add_argument("--projeto")
+    run.add_argument(
+        "--env",
+        action="append",
+        required=True,
+        metavar="VAR=[coleção/]item[.campo]",
+        help="repetível, campo padrão password",
+    )
+    run.add_argument(
+        "command", nargs=argparse.REMAINDER, metavar="-- comando [argumentos...]"
+    )
+    for op in ("verificar", "listar", "buscar"):
+        p = sub.add_parser(op)
+        if op != "listar":
+            p.add_argument("nome")
+        if op in ("listar", "buscar", "verificar"):
+            p.add_argument("--projeto")
+        if op in ("listar", "buscar"):
+            p.add_argument(
+                "--ambiente",
+                choices=["production", "staging", "development", "infra"],
+                default="",
+            )
+    admin = sub.add_parser("admin", help="ações interativas de escrita").add_subparsers(
+        dest="task", required=True
+    )
+    admin.add_parser("validar", help="verificar conta e visibilidade das coleções")
+    add = admin.add_parser("cadastrar", help="criar Login em uma coleção explícita")
+    add.add_argument("--projeto", required=True)
+    add.add_argument("nome")
+    batch = admin.add_parser(
+        "importar",
+        help="planejar ou importar um lote TOML com confirmação por conflito",
+    )
+    batch.add_argument("manifesto", type=Path)
+    mode = batch.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--dry-run", action="store_true", help="comparar com o cofre sem gravar"
+    )
+    mode.add_argument(
+        "--validar-local",
+        action="store_true",
+        help="validar os arquivos sem autenticação",
+    )
+    a = parser.parse_args()
+    if a.op == "admin" and a.task == "importar":
+        # O executável usa Python isolado (-I) e pode ser chamado por symlink.
+        sys.dont_write_bytecode = True
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import bw_import
+
+        bw_import.run(Vault("escrita"), a, ITEM)
+        return
+    if a.op in ("configurar", "admin"):
+        if a.op == "configurar":
+            for role in ROLES:
+                with Vault(role).session() as vault:
+                    vault.check()
+        else:
+            with Vault("escrita").session() as vault:
+                if a.task == "validar":
+                    vault.check()
+                else:
+                    vault.create(a.projeto, a.nome)
+        return
+    if a.op == "run":
+        return run_client(a)
+    if a.op == "abrir":
+        with Vault("leitura").session() as vault:
+            try:
+                serve(vault, a.minutos)
+            finally:
+                SOCK.unlink(missing_ok=True)
+        return
+    if a.op in ("listar", "buscar", "verificar"):
+        query = getattr(a, "nome", "")
+        if query:
+            require(
+                re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,79}", query),
+                "Informe um nome válido.",
+            )
+        return client(
+            json.dumps(
+                [a.op, a.projeto or infer_project(), query, getattr(a, "ambiente", "")]
+            )
+        )
+    client(a.op)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except RuntimeError as exc:
+        sys.exit(str(exc))
+    except Exception:  # noqa: BLE001 - não expor detalhes do cofre
+        sys.exit("Falha local. Confira configuração, permissões e tempo limite.")
