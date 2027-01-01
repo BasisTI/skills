@@ -2,12 +2,16 @@
 
 ## Pré-requisitos e configuração
 
-Instale Python 3.11+ e a [CLI oficial do Bitwarden (`bw`)](https://bitwarden.com/help/cli/). Crie a configuração em `~/.local/state/bw-agentes/config.toml` com o servidor Vaultwarden, o nome exato da organização e os aliases de projeto:
+Ambiente Linux com `/usr/bin/python3` 3.11+ e a [CLI oficial do Bitwarden (`bw`)](https://bitwarden.com/help/cli/). Por segurança, o wrapper não descobre `bw` nem `git` pelo `PATH` herdado do projeto ou do `npm`: usa `/usr/bin/git` fixo e procura `bw` apenas nos diretórios confiáveis explícitos (`/home/linuxbrew/.linuxbrew/bin/bw`, `/usr/local/bin/bw` e `/usr/bin/bw`), nessa ordem. Se o `bw` estiver em outro local confiável, informe o caminho absoluto no campo opcional `bw` dentro de `[bitwarden]`.
+
+Crie o diretório de estado com permissão `0700` (`mkdir -m 0700 -p ~/.local/state/bw-agentes`) e a configuração em `~/.local/state/bw-agentes/config.toml` com o servidor Vaultwarden, o nome exato da organização e os aliases de projeto:
 
 ```toml
 [bitwarden]
 servidor = "https://vault.exemplo.invalid"
 organizacao = "Agentes - Exemplo"
+# Opcional: caminho absoluto do executável bw quando fora dos diretórios confiáveis padrão
+# bw = "/opt/bitwarden/bw"
 
 [padrao]
 buscar_em = ["{projeto}", "compartilhado"]

@@ -88,16 +88,16 @@ repositório antes de tratar o conteúdo instalado como atual.
 
 ### Pré-requisitos
 
-- Python 3.11+ (`python3`)
-- [Bitwarden CLI (`bw`)](https://bitwarden.com/help/cli/) acessível no `PATH`
+- Linux com `/usr/bin/python3` 3.11+
+- [Bitwarden CLI (`bw`)](https://bitwarden.com/help/cli/) instalada em um diretório confiável (`/home/linuxbrew/.linuxbrew/bin/bw`, `/usr/local/bin/bw` ou `/usr/bin/bw`) ou apontada por caminho absoluto em `[bitwarden].bw` no `config.toml`
 - Instância Vaultwarden com uma organização dedicada e duas contas de membro comum confirmadas: uma para leitura (sem ocultar senhas) e outra para escrita nas coleções de destino
 
 ### Instalação e atualização
 
-Instale a skill e exponha o wrapper `bw-agentes` no `PATH` do operador:
+Instale a skill globalmente e exponha o wrapper `bw-agentes` no `PATH` do operador:
 
 ```bash
-npx skills add BasisTI/skills --skill bw-agentes
+npx skills add BasisTI/skills --skill bw-agentes --global --agent codex
 mkdir -p ~/.local/bin
 ln -sf ~/.agents/skills/bw-agentes/scripts/bw-agentes ~/.local/bin/bw-agentes
 ```
@@ -106,12 +106,18 @@ Para atualizar, rode `npx skills update --global --yes` (ou `npx skills update -
 
 ### Servidor, organização e aliases de projeto
 
-Crie `~/.local/state/bw-agentes/config.toml` com dados do seu ambiente (exemplo fictício):
+Crie o diretório de estado com permissão restrita (`0700`) e o arquivo `~/.local/state/bw-agentes/config.toml` com dados do seu ambiente (exemplo fictício):
+
+```bash
+mkdir -m 0700 -p ~/.local/state/bw-agentes
+```
 
 ```toml
 [bitwarden]
 servidor = "https://vault.exemplo.invalid"
 organizacao = "Agentes - Exemplo"
+# Opcional: caminho absoluto do executável bw quando fora dos diretórios confiáveis padrão
+# bw = "/opt/bitwarden/bw"
 
 [padrao]
 buscar_em = ["{projeto}", "compartilhado"]

@@ -124,6 +124,50 @@ class Integration(unittest.TestCase):
                 ["started", "locked"] * 7,
             )
 
+    def test_trusted_bw_resolution(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            untrusted = root / "node_modules" / ".bin"
+            untrusted.mkdir(parents=True)
+            decoy = untrusted / "bw"
+            decoy.write_text("#!/bin/sh\nexit 99\n")
+            decoy.chmod(0o700)
+
+            trusted_stub = root / "trusted-bw"
+            trusted_stub.write_text("#!/bin/sh\necho trusted-ok\n")
+            trusted_stub.chmod(0o700)
+
+            with patch.dict(
+                os.environ, {"PATH": f"{untrusted}:{os.environ.get('PATH', '')}"}
+            ):
+                g = runpy.run_path(str(SCRIPT))["main"].__globals__
+                self.assertNotEqual(g["BW"], str(decoy))
+                self.assertIn(g["BW"], g["TRUSTED_BW"])
+
+                g.update(ROOT=root, BW=str(decoy))
+                (root / "escrita").mkdir(mode=0o700)
+                (root / "config.toml").write_text(
+                    '[bitwarden]\n'
+                    'servidor="https://vault.example.invalid"\n'
+                    'organizacao="Teste"\n'
+                    f'bw="{trusted_stub}"\n'
+                )
+                vault = g["Vault"]("escrita")
+                self.assertEqual(vault.bw_path(), str(trusted_stub))
+                self.assertEqual(vault.bw("status"), "trusted-ok")
+
+                (root / "config.toml").write_text(
+                    '[bitwarden]\n'
+                    'servidor="https://vault.example.invalid"\n'
+                    'organizacao="Teste"\n'
+                    'bw="bw"\n'
+                )
+                vault_rel = g["Vault"]("escrita")
+                with self.assertRaisesRegex(RuntimeError, "executável absoluto"):
+                    vault_rel.bw_path()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -12,7 +12,6 @@ import re
 import readline
 import resource
 import selectors
-import shutil
 import signal
 import socket
 import subprocess as sp
@@ -28,28 +27,23 @@ ROOT = Path.home() / ".local/state/bw-agentes"
 SOCK = ROOT / "agentes.sock"
 
 
+TRUSTED_BW = (
+    "/home/linuxbrew/.linuxbrew/bin/bw",
+    "/usr/local/bin/bw",
+    "/usr/bin/bw",
+)
+
+
 def _default_bw():
-    found = shutil.which("bw")
-    if found:
-        return found
-    for candidate in (
-        "/usr/local/bin/bw",
-        "/usr/bin/bw",
-        "/home/linuxbrew/.linuxbrew/bin/bw",
-    ):
-        if os.access(candidate, os.X_OK):
+    for candidate in TRUSTED_BW:
+        if Path(candidate).is_file() and os.access(candidate, os.X_OK):
             return candidate
-    return "bw"
+    return TRUSTED_BW[0]
 
 
 BW = _default_bw()
-_BW_DIR = str(Path(BW).parent) if os.path.isabs(BW) else ""
 BASE = {
-    "PATH": ":".join(
-        dict.fromkeys(
-            p for p in (_BW_DIR, "/usr/local/bin", "/usr/bin", "/bin") if p
-        )
-    ),
+    "PATH": "/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin",
     "HOME": str(Path.home()),
     "LANG": "C.UTF-8",
     "TERM": "xterm",
@@ -181,15 +175,45 @@ class Vault:
         self.key = None
         self.opt = settings()
 
+    def bw_path(self):
+        configured = self.opt.get("bitwarden", {}).get("bw")
+        if configured is not None:
+            require(
+                isinstance(configured, str)
+                and os.path.isabs(configured)
+                and Path(configured).is_file()
+                and os.access(configured, os.X_OK),
+                "Caminho de bw inválido em [bitwarden]. Informe um executável absoluto.",
+            )
+            return configured
+        return BW
+
     def bw(self, *args, interactive=False, payload=None):
-        env = dict(BASE, BITWARDENCLI_APPDATA_DIR=str(self.path))
+        bw_bin = self.bw_path()
+        bw_dir = str(Path(bw_bin).parent) if os.path.isabs(bw_bin) else ""
+        trusted_path = ":".join(
+            dict.fromkeys(
+                p
+                for p in (
+                    bw_dir,
+                    "/home/linuxbrew/.linuxbrew/bin",
+                    "/usr/local/bin",
+                    "/usr/bin",
+                    "/bin",
+                )
+                if p
+            )
+        )
+        env = dict(
+            BASE, PATH=trusted_path, BITWARDENCLI_APPDATA_DIR=str(self.path)
+        )
         if self.key:
             env["BW_SESSION"] = self.key
         data = None
         if payload is not None:
             data = base64.b64encode(json.dumps(payload).encode()).decode() + "\n"
         p = sp.run(
-            [BW, *args],
+            [bw_bin, *args],
             check=False,
             env=env,
             cwd=self.path,
@@ -740,7 +764,7 @@ def infer_project():
                 return project
         elif mem.get("project_strategy") == "repo-root":
             result = sp.run(
-                [shutil.which("git") or "/usr/bin/git", "remote", "get-url", "origin"],
+                ["/usr/bin/git", "remote", "get-url", "origin"],
                 check=False,
                 capture_output=True,
                 text=True,
