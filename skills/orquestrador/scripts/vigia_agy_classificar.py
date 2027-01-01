@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Classificador de comandos do vigia-agy.sh (references/harnesses/agy.md).
+"""Classificador de comandos do vigia-agy.sh (references/harnesses.md).
 
 Decide se um comando que o agy pediu para rodar pode ser aprovado "uma vez" sem
 o coordenador olhar. O Enter executa o comando de verdade, então a regra é
@@ -615,6 +615,39 @@ def v_herdr(args, raizes):
         raise Para("herdr fora de 'agent get <nome>'")
 
 
+def v_orq(args, raizes):
+    if len(args) < 2 or args[0] != "worker" or args[1] not in ("estado", "capacidades"):
+        raise Para("orq fora de 'worker estado <nome>' e 'worker capacidades'")
+    sub = args[1]
+    pos, i = [], 2
+    while i < len(args):
+        a = args[i]
+        if a == "--filhos" and sub == "estado":
+            i += 1
+        elif a == "--backend" and i + 1 < len(args) and args[i + 1] in ("herdr", "hc", "herdr-core"):
+            i += 2
+        elif a in ("--backend=herdr", "--backend=hc", "--backend=herdr-core"):
+            i += 1
+        elif a == "--onda" and i + 1 < len(args) and args[i + 1].isdigit() and int(args[i + 1]) > 0:
+            i += 2
+        elif re.fullmatch(r"--onda=[1-9][0-9]*", a):
+            i += 1
+        elif a == "--output" and i + 1 < len(args) and args[i + 1] in ("json", "text"):
+            i += 2
+        elif a in ("--output=json", "--output=text"):
+            i += 1
+        elif a.startswith("-"):
+            raise Para(f"orq worker {sub} com opção fora da lista: {a}")
+        else:
+            pos.append(a)
+            i += 1
+    if sub == "estado":
+        if len(pos) != 1 or not re.fullmatch(r"[A-Za-z0-9_.:-]+", pos[0]):
+            raise Para("orq worker estado exige exatamente um <nome> simples")
+    elif pos:
+        raise Para("orq worker capacidades não aceita argumentos posicionais")
+
+
 def real_dentro(p, bases):
     """`p` (já resolvido) estritamente dentro de alguma base (já resolvida)."""
     return any(p != b and p.startswith(b.rstrip("/") + "/") for b in bases)
@@ -700,7 +733,7 @@ COMANDOS = {
     "stat": v_generico, "du": v_generico, "df": v_so_imprime, "diff": v_generico, "cut": v_generico,
     "tr": v_so_imprime, "which": v_so_imprime, "echo": v_so_imprime, "printf": v_printf, "date": v_date,
     "find": v_find, "sed": v_sed, "sort": v_sort, "uniq": v_uniq, "ps": v_ps, "javap": v_javap,
-    "glab": v_glab, "sonar": v_sonar, "taiga": v_taiga, "herdr": v_herdr,
+    "glab": v_glab, "sonar": v_sonar, "taiga": v_taiga, "herdr": v_herdr, "orq": v_orq,
     "node": v_node,
 }
 

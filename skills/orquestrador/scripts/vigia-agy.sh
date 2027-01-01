@@ -1,16 +1,17 @@
 #!/bin/bash
-# Vigia de aprovações do worker agy (references/harnesses/agy.md#aprovações-do-coordenador).
+# Vigia de aprovações do worker agy (references/harnesses.md#agy-antigravity-cli).
 #
 # O agy pede aprovação para o comando de shell que o modo não libera sozinho
 # (`--mode accept-edits`: todos; `--mode auto`: os que ele não julga seguros), e
-# quem responde é o coordenador. Este script lê o pane do worker e,
-# quando aparece o diálogo "Requesting permission for: … Run this command?",
+# quem responde é o coordenador. Este script consulta estado, lê a tela e envia
+# teclas via `orq worker *` (funciona tanto em `herdr` TUI quanto em `hc`/`herdr-app`).
+# Quando aparece o diálogo "Requesting permission for: … Run this command?",
 # passa o comando pelo vigia_agy_classificar.py (lista fechada por palavra):
 #   - aprovado: responde "uma vez" (Enter com a opção 1 selecionada) e registra;
 #   - qualquer outra coisa: NÃO responde, registra e sai com o sinal `decisao`,
-#     para o coordenador ler o pane e decidir.
+#     para o coordenador ler a tela e decidir.
 # Nunca escolhe "sempre nesta conversa" nem a opção que persiste em
-# settings.json: só envia Enter, e só com "> 1. Yes, run command" logo abaixo de
+# settings.json: só envia `enter`, e só com "> 1. Yes, run command" logo abaixo de
 # "Run this command?". Comando que ocupa mais de uma linha na tela sempre para:
 # na tela, a quebra feita pela largura do pane não se distingue de uma nova linha
 # do comando, que seria outro comando. Cabeçalho, pergunta e opção que persiste
@@ -20,13 +21,15 @@
 # hostil (o agy lê qualquer arquivo sem aprovação e o build roda o código da
 # worktree, que ele edita sem aprovação no auto e no accept-edits).
 #
-# Feito para `run_in_background` no Claude Code: substitui `orq onda esperar`
-# para o worker agy (ela acordaria a cada diálogo, porque o diálogo deixa o
-# agente `blocked`). Sai também no relatório gravado, como a espera. Não vigia
-# MR nem pendência: a pendência respondida chega pelo aviso do daemon.
+# Feito para `run_in_background` no coordenador: substitui espera genérica
+# para o worker agy (que acordaria a cada diálogo, porque o diálogo deixa o
+# agente `blocked`). Sai também no relatório gravado. Não vigia MR nem
+# pendência: a pendência respondida chega pelo aviso do daemon.
 #
 # Uso:
 #   vigia-agy.sh <agente>=<relatorio> --log <arquivo>
+#                [--backend <herdr|hc>] override opcional repassado ao `orq worker`
+#                [--onda <id>]          onda opcional repassada ao `orq worker`
 #                [--build-slot <caminho>] (repetível) build-slot.sh do projeto
 #                [--raiz <dir>]      (repetível) onde caminho absoluto pode ser lido:
 #                                    worktree, pasta da US, TMPDIR, ~/.m2/repository…
@@ -44,9 +47,9 @@
 #                [--limite-s N]      (padrão 6600, máx. 7200)
 #                [--ocioso-s N]      (padrão 600, máx. 7200) idle/done sem relatório
 #                [--bloqueado-s N]   (padrão 20, máx. 600) blocked sem diálogo reconhecido
-#                [--intervalo-s N]   (padrão 3, 1 a 60) pausa entre leituras do pane
+#                [--intervalo-s N]   (padrão 3, 1 a 60) pausa entre leituras da tela
 #   vigia-agy.sh --classificar '<comando>' [--build-slot <caminho>] [--raiz <dir>] [--escrita <dir>] [--identidade <dir>] [--mr-iid <n>]
-#                só classifica (sem Herdr): imprime `aprova` ou `para: <motivo>`
+#                só classifica (sem orq/Herdr): imprime `aprova` ou `para: <motivo>`
 #                e sai 0 (aprova) ou 1 (para).
 #
 # Log (TSV): instante UTC, decisão (`aprovado`, `parado`, `falha`, `incerto`), comando como
@@ -55,14 +58,14 @@
 #
 # Saída: sempre a linha final `vigia-agy: sinal=<nome> <detalhe>`.
 #   0  relatorio          relatório gravado (arquivo regular não vazio)
-#   1  decisao            diálogo fora da lista, ou que não saiu da tela depois do
-#                         Enter: o coordenador lê o pane e responde
-#   2  uso                argumento inválido ou comando ausente
+#   1  decisao            diálogo fora da lista, worker em estado `error`, ou diálogo
+#                         que não saiu da tela depois do Enter: o coordenador lê e decide
+#   2  uso                argumento inválido, comando ausente ou `backend_indefinido`
 #   3  limite             --limite-s sem outro sinal
 #   4  pane-sumido        o agente não existe mais
 #   5  ocioso             idle/done sem relatório por --ocioso-s (o agy fica idle
-#                         esperando tarefa em background: confira /tasks no pane)
-#   8  herdr-indisponivel estado, leitura do pane ou envio da tecla falhou
+#                         esperando tarefa em background: confira /tasks no worker)
+#   8  herdr-indisponivel estado, leitura da tela ou envio da tecla via `orq worker` falhou
 #
 # Origem: onda 317 (TG-32 do trabalhe-conosco, 2026-11-22), revisor agy
 # gemini-4-neon-high. A primeira versão deste script, com lista proibida por
@@ -81,8 +84,8 @@ set -uo pipefail
 export LC_ALL=C.UTF-8
 
 AQUI=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-WORKERS="$AQUI/herdr-workers.sh"
 CLASSIFICADOR="$AQUI/vigia_agy_classificar.py"
+ORQ_BIN="${ORQ_BIN:-orq}"
 
 LIMITE_S=6600
 OCIOSO_S=600
@@ -95,10 +98,11 @@ LOG=""
 CLASSIFICAR=""
 MODO_CLASSIFICAR=0
 OPC_CLASSIF=()
+OPC_ORQ=()
 MR_IID=""
 
 uso() {
-  echo "uso: $0 <agente>=<relatorio> --log <arquivo> [--build-slot <caminho>] [--raiz <dir>] [--escrita <dir>] [--identidade <dir>] [--mr-iid <n>] [--limite-s N] [--ocioso-s N] [--bloqueado-s N] [--intervalo-s N] | --classificar '<comando>' [--build-slot <caminho>] [--raiz <dir>] [--escrita <dir>] [--identidade <dir>] [--mr-iid <n>]" >&2
+  echo "uso: $0 <agente>=<relatorio> --log <arquivo> [--backend <herdr|hc>] [--onda <id>] [--build-slot <caminho>] [--raiz <dir>] [--escrita <dir>] [--identidade <dir>] [--mr-iid <n>] [--limite-s N] [--ocioso-s N] [--bloqueado-s N] [--intervalo-s N] | --classificar '<comando>' [--build-slot <caminho>] [--raiz <dir>] [--escrita <dir>] [--identidade <dir>] [--mr-iid <n>]" >&2
   echo "vigia-agy: sinal=uso $1"
   exit 2
 }
@@ -112,6 +116,14 @@ numero() {  # numero <opção> <valor> <mínimo> <máximo>
 while [ $# -gt 0 ]; do
   case "$1" in
     --log) [ -n "${2:-}" ] || uso "--log pede o arquivo"; LOG=$2; shift 2 ;;
+    --backend)
+      case "${2:-}" in
+        herdr|hc|herdr-core) OPC_ORQ+=(--backend "$2"); shift 2 ;;
+        *) uso "--backend aceita herdr, hc ou herdr-core" ;;
+      esac ;;
+    --onda)
+      [[ "${2:-}" =~ ^[1-9][0-9]{0,12}$ ]] || uso "--onda pede um id numérico positivo"
+      OPC_ORQ+=(--onda "$2"); shift 2 ;;
     --build-slot) [ -n "${2:-}" ] || uso "--build-slot pede o caminho"; OPC_CLASSIF+=(--build-slot "$2"); shift 2 ;;
     --raiz) [ -n "${2:-}" ] || uso "--raiz pede o diretório"; OPC_CLASSIF+=(--raiz "$2"); shift 2 ;;
     --escrita) [ -n "${2:-}" ] || uso "--escrita pede o diretório"; OPC_CLASSIF+=(--escrita "$2"); shift 2 ;;
@@ -161,10 +173,9 @@ fi
 
 [ -n "$AGENTE" ] || uso "informe <agente>=<relatorio>"
 [ -n "$LOG" ] || uso "informe --log <arquivo>"
-for cmd in herdr jq timeout; do
+for cmd in "$ORQ_BIN" jq timeout; do
   command -v "$cmd" >/dev/null 2>&1 || uso "falta $cmd no PATH"
 done
-[ -x "$WORKERS" ] || uso "falta $WORKERS"
 touch "$LOG" 2>/dev/null || uso "não consigo gravar o log $LOG"
 
 fim() {  # fim <código> <sinal> <detalhe>
@@ -179,17 +190,38 @@ inicio=$(date +%s)
 ocioso_desde=0
 bloq_desde=0
 falhas=0
-PANE=""
+ERRO_USO_DETALHE=""
 
-estado() {  # working|idle|blocked|done|sumiu|erro (via herdr-workers.sh, JSON)
-  local out
-  out=$(timeout 20 "$WORKERS" estado "$AGENTE" 2>/dev/null) || true
-  jq -r '.estado // .sinal // "erro"' <<<"$out" 2>/dev/null || echo erro
+estado() {  # working|idle|blocked|done|error|sumiu|uso|erro (via `orq worker estado`, JSON)
+  local out rc=0 st sinal detalhe
+  out=$(timeout 20 "$ORQ_BIN" worker estado "${OPC_ORQ[@]+"${OPC_ORQ[@]}"}" "$AGENTE" 2>/dev/null) || rc=$?
+  sinal=$(jq -r '.sinal // ""' <<<"$out" 2>/dev/null || true)
+  st=$(jq -r '.worker.estado // ""' <<<"$out" 2>/dev/null || true)
+  if [ "$rc" -eq 3 ] || [ "$sinal" = "sumiu" ] || [ "$st" = "sumiu" ]; then
+    ST=sumiu; return 0
+  fi
+  if [ "$rc" -eq 2 ] || [ "$sinal" = "backend_indefinido" ] || [ "$sinal" = "uso" ]; then
+    detalhe=$(jq -r '.resumo // .erro.mensagem // "erro de uso em orq worker estado"' <<<"$out" 2>/dev/null || echo "erro de uso em orq worker estado")
+    ERRO_USO_DETALHE="$detalhe"
+    ST=uso; return 0
+  fi
+  if [ "$rc" -ne 0 ] || [ -z "$st" ]; then
+    ST=erro; return 0
+  fi
+  ST="$st"
 }
-pane_do_agente() {
-  timeout 20 herdr agent get "$AGENTE" 2>/dev/null | jq -r '.result.agent.pane_id // empty' 2>/dev/null
+
+# ler_tela: retorna 0 com o texto em stdout, 3 se sumiu, 1 se falhou.
+ler_tela() {
+  local out rc=0
+  out=$(timeout 20 "$ORQ_BIN" worker ler "${OPC_ORQ[@]+"${OPC_ORQ[@]}"}" "$AGENTE" --fonte visivel 2>/dev/null) || rc=$?
+  if [ "$rc" -eq 3 ] || [ "$(jq -r '.sinal // ""' <<<"$out" 2>/dev/null || true)" = "sumiu" ]; then
+    return 3
+  fi
+  [ "$rc" -eq 0 ] || return 1
+  jq -e '.ok == true' >/dev/null 2>&1 <<<"$out" || return 1
+  jq -r '.dados.texto // ""' <<<"$out"
 }
-ler_tela() { timeout 20 herdr pane read "$PANE" --source visible 2>/dev/null; }
 
 # dialogo <tela>: lê o diálogo de comando da tela INTEIRA e imprime uma linha:
 #   SEM | REPETIDO | INCOMPLETO | LINHAS <n> | OPCOES | SELECAO | OK <comando>
@@ -229,18 +261,27 @@ while :; do
   if [ -f "$RELATORIO" ] && [ -s "$RELATORIO" ]; then fim 0 relatorio "$AGENTE gravou $RELATORIO"; fi
   [ $((agora - inicio)) -lt "$LIMITE_S" ] || fim 3 limite "${LIMITE_S}s sem relatório de $AGENTE"
 
-  st=$(estado)
+  ST=""; ERRO_USO_DETALHE=""
+  estado
+  st="$ST"
   case "$st" in
     sumiu) fim 4 pane-sumido "$AGENTE não existe mais" ;;
+    uso) fim 2 uso "${ERRO_USO_DETALHE:-backend_indefinido ao consultar $AGENTE}" ;;
+    error)
+      registra parado "-" "worker em estado error"
+      fim 1 decisao "$AGENTE encerrou ou falhou (estado=error)" ;;
     erro|desconhecido|"")
       falhas=$((falhas + 1))
       [ "$falhas" -lt "$FALHAS_MAX" ] || fim 8 herdr-indisponivel "estado de $AGENTE falhou $falhas voltas seguidas"
       sleep "$INTERVALO_S"; continue ;;
   esac
-  [ -n "$PANE" ] || PANE=$(pane_do_agente)
-  if [ -z "$PANE" ] || ! tela=$(ler_tela); then
+  rc_tela=0
+  tela=$(ler_tela) || rc_tela=$?
+  if [ "$rc_tela" -eq 3 ]; then
+    fim 4 pane-sumido "$AGENTE não existe mais"
+  elif [ "$rc_tela" -ne 0 ]; then
     falhas=$((falhas + 1))
-    [ "$falhas" -lt "$FALHAS_MAX" ] || fim 8 herdr-indisponivel "leitura do pane de $AGENTE falhou $falhas voltas seguidas"
+    [ "$falhas" -lt "$FALHAS_MAX" ] || fim 8 herdr-indisponivel "leitura da tela de $AGENTE falhou $falhas voltas seguidas"
     sleep "$INTERVALO_S"; continue
   fi
   falhas=0
@@ -286,18 +327,17 @@ while :; do
         registra parado "$cmd" "$MOTIVO"
         fim 1 decisao "$MOTIVO :: $cmd"
       fi
-      herdr pane send-keys "$PANE" Enter >/dev/null 2>&1 &
-      pid_envio=$!
-      ( sleep 20; kill "$pid_envio" 2>/dev/null ) &
-      pid_relogio=$!
-      wait "$pid_envio"; rc_envio=$?
-      kill "$pid_relogio" 2>/dev/null; wait "$pid_relogio" 2>/dev/null
-      if [ "$rc_envio" -gt 128 ]; then
-        registra incerto "$cmd" "send-keys passou de 20 s; a tecla pode ter chegado"
-        fim 1 decisao "send-keys passou de 20 s, confira o pane: $cmd"
+      rc_envio=0
+      timeout 20 "$ORQ_BIN" worker tecla "${OPC_ORQ[@]+"${OPC_ORQ[@]}"}" "$AGENTE" enter >/dev/null 2>&1 || rc_envio=$?
+      if [ "$rc_envio" -eq 124 ] || [ "$rc_envio" -gt 128 ]; then
+        registra incerto "$cmd" "orq worker tecla passou de 20 s; a tecla pode ter chegado"
+        fim 1 decisao "orq worker tecla passou de 20 s, confira o worker: $cmd"
+      elif [ "$rc_envio" -eq 3 ]; then
+        registra falha "$cmd" "worker sumiu ao enviar tecla"
+        fim 4 pane-sumido "$AGENTE não existe mais"
       elif [ "$rc_envio" -ne 0 ]; then
-        registra falha "$cmd" "send-keys falhou; nada aprovado"
-        fim 8 herdr-indisponivel "send-keys falhou no pane de $AGENTE"
+        registra falha "$cmd" "orq worker tecla falhou; nada aprovado"
+        fim 8 herdr-indisponivel "orq worker tecla falhou para $AGENTE"
       fi
       registra aprovado "$cmd" "$MOTIVO (opção 1, uma vez)"
       # O diálogo deste comando precisa sair da tela. Se continuar, não reenvia:

@@ -2,10 +2,10 @@
 
 ## Conversa dedicada
 
-Quando puder avançar em paralelo, ofereça pane dedicado no workspace do coordenador (só após aceite):
+Quando puder avançar em paralelo, ofereça worker dedicado via `orq worker abrir` (só após aceite):
 
 - **Alias e papel:** resolva via `orq alias selecionar --papel planejamento` com [`agents/planejador.md`](../../../agents/planejador.md) (uma pergunta por vez, sem pendência antes do fechamento, decisão só com fala e data; modo arquivo só quando autorizado).
-- **Abertura e retorno:** abra sem roubar foco (`TG-<ref>_Planejador` ou `<onda>_Planejador`), sem `AI_MEMORY_SESSION_ORIGIN=automation`. Início: *"Esta conversa foi encaminhada pelo Orquestrador de `<projeto>` para discutirmos `<assunto>`."* Arme espera. Ao concluir, grava [retorno-planejamento.md](../assets/retorno-planejamento.md) e abre pendências adiadas pelo arquivo.
+- **Abertura e retorno:** abra sem roubar foco (`--rotulo TG-<ref>_Planejador` ou `<onda>_Planejador`, sem `--exigir-layout`, sem `AI_MEMORY_SESSION_ORIGIN=automation` nem `AI_MEMORY_AUTO_HANDOFF=off`). Início: *"Esta conversa foi encaminhada pelo Orquestrador de `<projeto>` para discutirmos `<assunto>`."* Arme espera. Ao concluir, grava [retorno-planejamento.md](../assets/retorno-planejamento.md) e abre pendências adiadas pelo arquivo.
 - **Incorporação:** planejar não autoriza implementar nem alterar o Taiga. Confira em `orq pend list --abertas` que as pendências entraram na Central. Planejamento pequeno na sessão do coordenador segue o mesmo papel e grava em `<pasta da US>/planejamento/`.
 
 ## Fluxo de specs (`docs/specs/`)

@@ -112,6 +112,14 @@ else
   ok "os 6 scripts migrados foram removidos e não há referências obsoletas na documentação"
 fi
 
+# 1d. Documentação da skill usa `orq worker *` em vez de chamadas diretas a `herdr agent/pane` ou `herdr-workers.sh start|prompt|estado|filhos`
+if grep -rnE "herdr agent (start|prompt|read|get|send-keys)|herdr pane (split|read|send-keys|close|rename)|herdr-workers\.sh (start|prompt|estado|filhos)" \
+  "$SKILL_DIR/SKILL.md" "$SKILL_DIR/references" "$SKILL_DIR/assets" >/dev/null 2>&1; then
+  fail "chamada direta a herdr agent/pane ou herdr-workers.sh encontrada na documentação da skill"
+else
+  ok "documentação usa orq worker * sem chamadas diretas a herdr agent/pane ou herdr-workers.sh"
+fi
+
 # 2. Compatibilidade com `orq relatorio validar` (evidência suficiente vs insuficiente, sem enfraquecer o validador)
 REL_OK="$TMP/relatorio-suficiente.md"
 cat >"$REL_OK" <<'EOF'

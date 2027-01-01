@@ -1,6 +1,6 @@
 # Relatório da rodada
 
-- **Identidade:** projeto, story, papel, rodada e pane (`<workspace>/<pane> (id)`).
+- **Identidade:** projeto, story, papel, rodada e worker (`<nome> (<id>)`).
 - **Execução:** alias, harness, modelo, família, esforço e adaptações autorizadas.
 - **Resultado:** entregue/aprovada/devolvida/bloqueada/falhou; na revisão, informe `bloqueante=B, serio=S, menor=M` (`0/0/0` se limpa) e, se devolvida, a causa (`codigo|ci|rebase|evidencia_insuficiente|escopo|spec|outro`).
 - **Entrega:** URL da MR/PR (`[<repo>!<iid>](url)` / `[<repo>#<n>](url)`), SHA do head, pipeline e links.
